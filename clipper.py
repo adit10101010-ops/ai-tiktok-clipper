@@ -156,7 +156,7 @@ Analisis transkrip video berikut dan pilih {NUM_CLIPS} potongan paling berpotens
 
 Aturan ketat:
 1. Durasi tiap klip utama wajib berada di kisaran {CLIP_DURATION}, dimulai tepat pada kalimat pembuka yang kuat dan ditutup tuntas pada akhir argumen/pembahasan.
-2. 'teaser_start' & 'teaser_end': pilih 1 cuplikan highlight pembuka (cold open) berdurasi 3 sampai 5 detik berisi kalimat klimaks/punchline paling menohok yang diambil dari BAGIAN TENGAH ATAU AKHIR klip tersebut (minimal 8 detik setelah 'start' dan tidak melewati 'end'). Cuplikan ini akan diputar di paling awal sebelum klip lengkap dimulai.
+2. 'teaser_start' & 'teaser_end': wajib pilih 1 cuplikan highlight pembuka (cold open) berdurasi 3.5 sampai 5 detik berisi kalimat klimaks/punchline paling menohok yang diambil dari BAGIAN TENGAH ATAU AKHIR klip tersebut (minimal 8 detik setelah 'start' dan minimal 1 detik sebelum 'end'). Cuplikan ini akan diputar di paling awal sebelum klip lengkap dimulai.
 3. 'hook_badge': label kategori singkat 2 KATA HURUF KAPITAL (contoh: "TAMPARAN KERAS", "FAKTA TERSEMBUNYI", "WAJIB TAHU", "MINDSET MAHAL").
 4. 'hook_title': judul pemicu rasa penasaran/emosi 5 sampai 8 KATA HURUF KAPITAL. Hindari kalimat datar/klise; gunakan pola kontras atau pertanyaan menohok (contoh: "PANTAS HIDUPMU STAGNAN TERUS KALAU CIRCLE-NYA BEGINI").
 5. 'highlight_words': daftar 2 sampai 3 kata kunci paling kuat dari 'hook_title' (HURUF KAPITAL persis seperti di hook_title) untuk diwarnai kuning neon.
@@ -504,6 +504,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         chunk = clip_words[i:i + chunk_size]
         w_start = max(0.0, chunk[0]["start"] - start_s)
         w_end = min(duration, chunk[-1]["end"] - start_s)
+        if w_end - w_start > 2.8:
+            w_start = max(0.0, w_end - 2.2)
         if w_end <= w_start:
             continue
         text = " ".join([w["word"].strip().upper() for w in chunk])
@@ -511,6 +513,42 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write(header + "\n".join(events))
+
+def resolve_teaser_window(clip, start_s, end_s, words):
+    duration = end_s - start_s
+    if duration < 15.0:
+        return None
+
+    t_start = float(clip.get("teaser_start") or 0.0)
+    t_end = float(clip.get("teaser_end") or 0.0)
+
+    if t_start < start_s + 6.0 or t_start > end_s - 4.5:
+        t_start = start_s + duration * 0.65
+        t_end = min(end_s - 0.3, t_start + 4.2)
+
+    if t_end > end_s - 0.2:
+        t_end = end_s - 0.2
+    if (t_end - t_start) < 3.0:
+        t_start = max(start_s + 6.0, t_end - 4.2)
+    elif (t_end - t_start) > 5.5:
+        t_end = t_start + 4.8
+
+    if words:
+        cand_starts = [w["start"] for w in words if start_s + 5.0 <= w["start"] <= end_s - 3.5]
+        if cand_starts:
+            best_s = min(cand_starts, key=lambda x: abs(x - t_start))
+            if abs(best_s - t_start) <= 2.0:
+                t_start = best_s
+
+        cand_ends = [w["end"] for w in words if t_start + 2.8 <= w["end"] <= min(end_s - 0.1, t_start + 5.8)]
+        if cand_ends:
+            best_e = min(cand_ends, key=lambda x: abs(x - t_end))
+            t_end = min(end_s - 0.1, best_e + 0.12)
+
+    if t_end - t_start < 2.5 or t_start < start_s + 4.0 or t_end > end_s:
+        return None
+
+    return round(t_start, 3), round(t_end, 3)
 
 def render_clips(clips, transcript_data):
     print("4. Merender klip vertikal 9:16 Full HD + cuplikan pembuka (cold open)...")
@@ -555,29 +593,24 @@ def render_clips(clips, transcript_data):
             main_mp4
         ])
 
-        t_start = float(clip.get("teaser_start", 0))
-        t_end = float(clip.get("teaser_end", 0))
-        rel_t_start = t_start - start_s
-        t_dur = t_end - t_start
+        teaser_win = resolve_teaser_window(clip, start_s, end_s, words)
 
-        has_valid_teaser = (
-            rel_t_start >= 6.0
-            and t_end <= end_s
-            and 2.5 <= t_dur <= 6.5
-        )
-
-        if has_valid_teaser:
-            fade_out_st = max(0.1, t_dur - 0.15)
+        if teaser_win is not None:
+            t_start, t_end = teaser_win
+            rel_t_start = t_start - start_s
+            t_dur = t_end - t_start
+            fade_out_st = max(0.1, t_dur - 0.16)
             a_out_st = max(0.05, t_dur - 0.08)
+
             fc = (
                 f"[0:v]split=2[v_src_t][v_src_m];"
                 f"[0:a]asplit=2[a_src_t][a_src_m];"
                 f"[v_src_t]trim=start={rel_t_start:.3f}:duration={t_dur:.3f},setpts=PTS-STARTPTS,"
-                f"scale=1144:2034:flags=lanczos,crop=1080:1920,"
-                f"fade=t=out:st={fade_out_st:.3f}:d=0.15:color=white[v0];"
+                f"scale=1166:2074:flags=lanczos,crop=1080:1920,"
+                f"fade=t=out:st={fade_out_st:.3f}:d=0.16:color=white[v0];"
                 f"[a_src_t]atrim=start={rel_t_start:.3f}:duration={t_dur:.3f},asetpts=PTS-STARTPTS,"
                 f"afade=t=in:st=0:d=0.05,afade=t=out:st={a_out_st:.3f}:d=0.08[a0];"
-                f"[v_src_m]fade=t=in:st=0:d=0.12:color=white[v1];"
+                f"[v_src_m]fade=t=in:st=0:d=0.14:color=white[v1];"
                 f"[v0][a0][v1][a_src_m]concat=n=2:v=1:a=1[outv][outa]"
             )
             run_cmd([
@@ -593,7 +626,7 @@ def render_clips(clips, transcript_data):
             print(f"Selesai merender HD + Teaser Pembuka {t_dur:.1f}s (total {duration + t_dur:.1f} detik): {out_mp4}")
         else:
             shutil.move(main_mp4, out_mp4)
-            print(f"Selesai merender HD ({duration:.1f} detik): {out_mp4}")
+            print(f"Selesai merender HD tanpa teaser ({duration:.1f} detik): {out_mp4}")
 
         clip["file"] = out_mp4
         results_meta.append(clip)
