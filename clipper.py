@@ -1,4 +1,5 @@
 import os
+import glob
 import json
 import shutil
 import textwrap
@@ -38,6 +39,13 @@ def get_video_duration_sec(path):
     cap.release()
     return frames / fps if fps > 0 else 0.0
 
+def cleanup_source_temp():
+    for f in glob.glob("work/source.mp4*"):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+
 def download_video():
     print("1. Mengunduh video sumber kualitas HD (target 1080p)...")
     if "drive.google.com" in VIDEO_URL:
@@ -45,48 +53,62 @@ def download_video():
     else:
         clean_url = VIDEO_URL.split("?si=")[0].split("&si=")[0]
         fmt = "bv*[height>=720][height<=1080]+ba/bv*[height<=1080]+ba/b[height>=720]/b"
+        has_cookies = os.path.exists("cookies.txt") and os.path.getsize("cookies.txt") > 50
 
-        cmd1 = [
-            "yt-dlp",
-            "--remote-components", "ejs:github",
-            "--extractor-args", "youtube:player_client=tv,web_safari,web",
-            "-S", "res:1080,fps",
-            "-f", fmt,
-            "--merge-output-format", "mp4",
-            "-o", "work/source.mp4",
-            clean_url
-        ]
-        if os.path.exists("cookies.txt"):
-            cmd1.extend(["--cookies", "cookies.txt"])
-        run_cmd(cmd1)
+        strategies = []
+        if has_cookies:
+            strategies.append(("Cookies + TV/WebSafari", ["youtube:player_client=tv,web_safari,web"], True))
+            strategies.append(("Cookies + AndroidVR/MWeb", ["youtube:player_client=android_vr,mweb"], True))
+        strategies.append(("Tanpa Cookies + AndroidVR/TV", ["youtube:player_client=android_vr,tv,web_safari"], False))
+        strategies.append(("Tanpa Cookies + iOS/MWeb", ["youtube:player_client=ios,mweb,web"], False))
+        strategies.append(("Tanpa Cookies + Default Client", [], False))
 
-        w, h = get_video_resolution("work/source.mp4")
-        print(f"Resolusi percobaan 1: {w}x{h}")
+        best_h = 0
+        last_err = None
 
-        if h < 720:
-            print("Resolusi masih di bawah 720p, mencoba jalur klien HD cadangan...")
-            shutil.move("work/source.mp4", "work/source_fallback.mp4")
-            cmd2 = [
+        for label, ext_args, use_cookies in strategies:
+            print(f"Mencoba jalur unduhan: {label}...")
+            cleanup_source_temp()
+            cmd = [
                 "yt-dlp",
+                "--no-playlist",
+                "--retries", "3",
+                "--fragment-retries", "3",
                 "--remote-components", "ejs:github",
-                "--extractor-args", "youtube:player_client=android_vr,tv",
                 "-S", "res:1080,fps",
                 "-f", fmt,
                 "--merge-output-format", "mp4",
                 "-o", "work/source.mp4",
-                clean_url
             ]
+            for arg in ext_args:
+                cmd.extend(["--extractor-args", arg])
+            if use_cookies:
+                cmd.extend(["--cookies", "cookies.txt"])
+            cmd.append(clean_url)
+
             try:
-                run_cmd(cmd2)
-                w2, h2 = get_video_resolution("work/source.mp4")
-                print(f"Resolusi percobaan 2: {w2}x{h2}")
-                if h2 <= h:
-                    shutil.move("work/source_fallback.mp4", "work/source.mp4")
-                else:
-                    os.remove("work/source_fallback.mp4")
+                run_cmd(cmd)
+                w, h = get_video_resolution("work/source.mp4")
+                print(f"Hasil [{label}]: {w}x{h}")
+                if h >= 720:
+                    best_h = h
+                    if os.path.exists("work/source_best.mp4"):
+                        os.remove("work/source_best.mp4")
+                    break
+                elif h > best_h:
+                    best_h = h
+                    shutil.move("work/source.mp4", "work/source_best.mp4")
             except Exception as e:
-                print(f"Jalur cadangan dilewati ({e}), memakai hasil pertama.")
-                shutil.move("work/source_fallback.mp4", "work/source.mp4")
+                print(f"Jalur [{label}] dilewati ({e}).")
+                last_err = e
+
+        if not os.path.exists("work/source.mp4") and os.path.exists("work/source_best.mp4"):
+            shutil.move("work/source_best.mp4", "work/source.mp4")
+
+        if not os.path.exists("work/source.mp4"):
+            raise RuntimeError(
+                f"Semua jalur unduhan YouTube gagal. Jika video dibatasi usia/login, perbarui secret YOUTUBE_COOKIES di GitHub. Detail: {last_err}"
+            )
 
     w, h = get_video_resolution("work/source.mp4")
     print(f"Resolusi final video sumber: {w}x{h}")
