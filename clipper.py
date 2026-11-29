@@ -639,20 +639,19 @@ def render_clips(clips, transcript_data):
                 a_out_st = max(0.05, t_dur - 0.08)
 
                 fc = (
-                    f"[0:v]split=2[v_src_t][v_src_m];"
-                    f"[0:a]asplit=2[a_src_t][a_src_m];"
-                    f"[v_src_t]trim=start={rel_t_start:.3f}:duration={t_dur:.3f},setpts=PTS-STARTPTS,"
-                    f"scale=1170:2080:flags=lanczos,crop=1080:1920,setsar=1,"
+                    f"[0:v]scale=1170:2080:flags=lanczos,crop=1080:1920,setsar=1,"
                     f"fade=t=out:st={fade_out_st:.3f}:d=0.16:color=white[v0];"
-                    f"[a_src_t]atrim=start={rel_t_start:.3f}:duration={t_dur:.3f},asetpts=PTS-STARTPTS,"
-                    f"afade=t=in:st=0:d=0.05,afade=t=out:st={a_out_st:.3f}:d=0.08[a0];"
-                    f"[v_src_m]setpts=PTS-STARTPTS,setsar=1,fade=t=in:st=0:d=0.14:color=white[v1];"
-                    f"[a_src_m]asetpts=PTS-STARTPTS[a1];"
+                    f"[0:a]afade=t=in:st=0:d=0.05,afade=t=out:st={a_out_st:.3f}:d=0.08[a0];"
+                    f"[1:v]setsar=1,fade=t=in:st=0:d=0.14:color=white[v1];"
+                    f"[1:a]anull[a1];"
                     f"[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]"
                 )
                 try:
                     run_cmd([
                         "ffmpeg", "-y",
+                        "-ss", f"{rel_t_start:.3f}",
+                        "-t", f"{t_dur:.3f}",
+                        "-i", main_mp4,
                         "-i", main_mp4,
                         "-filter_complex", fc,
                         "-map", "[outv]", "-map", "[outa]",
