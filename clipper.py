@@ -144,7 +144,7 @@ def get_candidate_gemini_models():
     return ordered[:6]
 
 def curate_viral_clips(transcript_data):
-    print(f"3. Menganalisis momen paling viral (target {CLIP_DURATION}) dengan Gemini AI...")
+    print(f"3. Menganalisis momen paling viral + cuplikan pembuka (target {CLIP_DURATION}) dengan Gemini AI...")
     segments = transcript_data.get("segments", [])
     compact_transcript = "\n".join(
         [f"[{s['start']:.1f}s - {s['end']:.1f}s] {s['text'].strip()}" for s in segments]
@@ -155,11 +155,12 @@ Kamu adalah creative director & editor viral TikTok Indonesia (niche podcast, mi
 Analisis transkrip video berikut dan pilih {NUM_CLIPS} potongan paling berpotensi FYP (kontroversial, tamparan realitas, fakta mengejutkan, atau perdebatan tajam).
 
 Aturan ketat:
-1. Durasi tiap klip wajib berada di kisaran {CLIP_DURATION}, dimulai tepat pada kalimat pembuka yang kuat dan ditutup tuntas pada akhir argumen/pembahasan.
-2. 'hook_badge': label kategori singkat 2 KATA HURUF KAPITAL (contoh: "TAMPARAN KERAS", "FAKTA TERSEMBUNYI", "WAJIB TAHU", "MINDSET MAHAL").
-3. 'hook_title': judul pemicu rasa penasaran/emosi 5 sampai 8 KATA HURUF KAPITAL. Hindari kalimat datar/klise; gunakan pola kontras atau pertanyaan menohok (contoh: "PANTAS HIDUPMU STAGNAN TERUS KALAU CIRCLE-NYA BEGINI").
-4. 'highlight_words': daftar 2 sampai 3 kata kunci paling kuat dari 'hook_title' (HURUF KAPITAL persis seperti di hook_title) untuk diwarnai kuning neon.
-5. 'caption': caption TikTok yang memancing komentar + 5 hashtag relevan.
+1. Durasi tiap klip utama wajib berada di kisaran {CLIP_DURATION}, dimulai tepat pada kalimat pembuka yang kuat dan ditutup tuntas pada akhir argumen/pembahasan.
+2. 'teaser_start' & 'teaser_end': pilih 1 cuplikan highlight pembuka (cold open) berdurasi 3 sampai 5 detik berisi kalimat klimaks/punchline paling menohok yang diambil dari BAGIAN TENGAH ATAU AKHIR klip tersebut (minimal 8 detik setelah 'start' dan tidak melewati 'end'). Cuplikan ini akan diputar di paling awal sebelum klip lengkap dimulai.
+3. 'hook_badge': label kategori singkat 2 KATA HURUF KAPITAL (contoh: "TAMPARAN KERAS", "FAKTA TERSEMBUNYI", "WAJIB TAHU", "MINDSET MAHAL").
+4. 'hook_title': judul pemicu rasa penasaran/emosi 5 sampai 8 KATA HURUF KAPITAL. Hindari kalimat datar/klise; gunakan pola kontras atau pertanyaan menohok (contoh: "PANTAS HIDUPMU STAGNAN TERUS KALAU CIRCLE-NYA BEGINI").
+5. 'highlight_words': daftar 2 sampai 3 kata kunci paling kuat dari 'hook_title' (HURUF KAPITAL persis seperti di hook_title) untuk diwarnai kuning neon.
+6. 'caption': caption TikTok yang memancing komentar + 5 hashtag relevan.
 
 Keluarkan HANYA JSON valid dengan struktur:
 {{
@@ -167,6 +168,8 @@ Keluarkan HANYA JSON valid dengan struktur:
     {{
       "start": 120.5,
       "end": 205.0,
+      "teaser_start": 178.2,
+      "teaser_end": 182.6,
       "viral_score": 94,
       "hook_badge": "TAMPARAN KERAS",
       "hook_title": "PANTAS HIDUPMU STAGNAN TERUS KALAU CIRCLE-NYA BEGINI",
@@ -510,7 +513,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write(header + "\n".join(events))
 
 def render_clips(clips, transcript_data):
-    print("4. Merender klip vertikal 9:16 Full HD + kartu judul modern...")
+    print("4. Merender klip vertikal 9:16 Full HD + cuplikan pembuka (cold open)...")
     words = transcript_data.get("words", [])
     results_meta = []
 
@@ -518,6 +521,7 @@ def render_clips(clips, transcript_data):
         start_s = float(clip["start"])
         end_s = float(clip["end"])
         duration = end_s - start_s
+        main_mp4 = f"work/main_{idx}.mp4"
         out_mp4 = f"output/klip_{idx}.mp4"
         ass_file = f"work/sub_{idx}.ass"
         banner_png = f"work/banner_{idx}.png"
@@ -545,14 +549,54 @@ def render_clips(clips, transcript_data):
             "-i", "work/source.mp4",
             "-t", str(duration),
             "-vf", vf,
+            "-r", "30",
             "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k",
-            out_mp4
+            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+            main_mp4
         ])
+
+        t_start = float(clip.get("teaser_start", 0))
+        t_end = float(clip.get("teaser_end", 0))
+        rel_t_start = t_start - start_s
+        t_dur = t_end - t_start
+
+        has_valid_teaser = (
+            rel_t_start >= 6.0
+            and t_end <= end_s
+            and 2.5 <= t_dur <= 6.5
+        )
+
+        if has_valid_teaser:
+            fade_out_st = max(0.1, t_dur - 0.15)
+            a_out_st = max(0.05, t_dur - 0.08)
+            fc = (
+                f"[0:v]split=2[v_src_t][v_src_m];"
+                f"[0:a]asplit=2[a_src_t][a_src_m];"
+                f"[v_src_t]trim=start={rel_t_start:.3f}:duration={t_dur:.3f},setpts=PTS-STARTPTS,"
+                f"scale=1144:2034:flags=lanczos,crop=1080:1920,"
+                f"fade=t=out:st={fade_out_st:.3f}:d=0.15:color=white[v0];"
+                f"[a_src_t]atrim=start={rel_t_start:.3f}:duration={t_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d=0.05,afade=t=out:st={a_out_st:.3f}:d=0.08[a0];"
+                f"[v_src_m]fade=t=in:st=0:d=0.12:color=white[v1];"
+                f"[v0][a0][v1][a_src_m]concat=n=2:v=1:a=1[outv][outa]"
+            )
+            run_cmd([
+                "ffmpeg", "-y",
+                "-i", main_mp4,
+                "-filter_complex", fc,
+                "-map", "[outv]", "-map", "[outa]",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k",
+                out_mp4
+            ])
+            os.remove(main_mp4)
+            print(f"Selesai merender HD + Teaser Pembuka {t_dur:.1f}s (total {duration + t_dur:.1f} detik): {out_mp4}")
+        else:
+            shutil.move(main_mp4, out_mp4)
+            print(f"Selesai merender HD ({duration:.1f} detik): {out_mp4}")
 
         clip["file"] = out_mp4
         results_meta.append(clip)
-        print(f"Selesai merender HD ({duration:.1f} detik): {out_mp4}")
 
     with open("output/hasil_kurasi.json", "w", encoding="utf-8") as f:
         json.dump(results_meta, f, ensure_ascii=False, indent=2)
