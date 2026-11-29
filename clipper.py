@@ -29,6 +29,15 @@ def get_video_resolution(path):
     cap.release()
     return w, h
 
+def get_video_duration_sec(path):
+    if not os.path.exists(path):
+        return 0.0
+    cap = cv2.VideoCapture(path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    cap.release()
+    return frames / fps if fps > 0 else 0.0
+
 def download_video():
     print("1. Mengunduh video sumber kualitas HD (target 1080p)...")
     if "drive.google.com" in VIDEO_URL:
@@ -576,6 +585,7 @@ def render_clips(clips, transcript_data):
         vf = (
             f"crop={crop_w}:{height}:'{x_expr}':0,"
             f"scale=1080:1920:flags=lanczos,"
+            f"setsar=1,"
             f"unsharp=5:5:0.7:3:3:0.3,"
             f"ass={ass_file}[base];"
             f"movie={banner_png}[banner];"
@@ -593,40 +603,50 @@ def render_clips(clips, transcript_data):
             main_mp4
         ])
 
-        teaser_win = resolve_teaser_window(clip, start_s, end_s, words)
+        actual_dur = get_video_duration_sec(main_mp4) or duration
+        teaser_win = resolve_teaser_window(clip, start_s, start_s + actual_dur, words)
+        attached_teaser = False
 
         if teaser_win is not None:
             t_start, t_end = teaser_win
-            rel_t_start = t_start - start_s
-            t_dur = t_end - t_start
-            fade_out_st = max(0.1, t_dur - 0.16)
-            a_out_st = max(0.05, t_dur - 0.08)
+            rel_t_start = max(0.0, t_start - start_s)
+            t_dur = min(t_end - t_start, actual_dur - rel_t_start - 0.1)
 
-            fc = (
-                f"[0:v]split=2[v_src_t][v_src_m];"
-                f"[0:a]asplit=2[a_src_t][a_src_m];"
-                f"[v_src_t]trim=start={rel_t_start:.3f}:duration={t_dur:.3f},setpts=PTS-STARTPTS,"
-                f"scale=1166:2074:flags=lanczos,crop=1080:1920,"
-                f"fade=t=out:st={fade_out_st:.3f}:d=0.16:color=white[v0];"
-                f"[a_src_t]atrim=start={rel_t_start:.3f}:duration={t_dur:.3f},asetpts=PTS-STARTPTS,"
-                f"afade=t=in:st=0:d=0.05,afade=t=out:st={a_out_st:.3f}:d=0.08[a0];"
-                f"[v_src_m]fade=t=in:st=0:d=0.14:color=white[v1];"
-                f"[v0][a0][v1][a_src_m]concat=n=2:v=1:a=1[outv][outa]"
-            )
-            run_cmd([
-                "ffmpeg", "-y",
-                "-i", main_mp4,
-                "-filter_complex", fc,
-                "-map", "[outv]", "-map", "[outa]",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k",
-                out_mp4
-            ])
-            os.remove(main_mp4)
-            print(f"Selesai merender HD + Teaser Pembuka {t_dur:.1f}s (total {duration + t_dur:.1f} detik): {out_mp4}")
-        else:
+            if t_dur >= 2.2:
+                fade_out_st = max(0.1, t_dur - 0.16)
+                a_out_st = max(0.05, t_dur - 0.08)
+
+                fc = (
+                    f"[0:v]split=2[v_src_t][v_src_m];"
+                    f"[0:a]asplit=2[a_src_t][a_src_m];"
+                    f"[v_src_t]trim=start={rel_t_start:.3f}:duration={t_dur:.3f},setpts=PTS-STARTPTS,"
+                    f"scale=1170:2080:flags=lanczos,crop=1080:1920,setsar=1,"
+                    f"fade=t=out:st={fade_out_st:.3f}:d=0.16:color=white[v0];"
+                    f"[a_src_t]atrim=start={rel_t_start:.3f}:duration={t_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"afade=t=in:st=0:d=0.05,afade=t=out:st={a_out_st:.3f}:d=0.08[a0];"
+                    f"[v_src_m]setpts=PTS-STARTPTS,setsar=1,fade=t=in:st=0:d=0.14:color=white[v1];"
+                    f"[a_src_m]asetpts=PTS-STARTPTS[a1];"
+                    f"[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]"
+                )
+                try:
+                    run_cmd([
+                        "ffmpeg", "-y",
+                        "-i", main_mp4,
+                        "-filter_complex", fc,
+                        "-map", "[outv]", "-map", "[outa]",
+                        "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "192k",
+                        out_mp4
+                    ])
+                    os.remove(main_mp4)
+                    attached_teaser = True
+                    print(f"Selesai merender HD + Teaser Pembuka {t_dur:.1f}s (total {actual_dur + t_dur:.1f} detik): {out_mp4}")
+                except Exception as e:
+                    print(f"Peringatan concat teaser ({e}), memakai video utama.")
+
+        if not attached_teaser:
             shutil.move(main_mp4, out_mp4)
-            print(f"Selesai merender HD tanpa teaser ({duration:.1f} detik): {out_mp4}")
+            print(f"Selesai merender HD ({actual_dur:.1f} detik): {out_mp4}")
 
         clip["file"] = out_mp4
         results_meta.append(clip)
