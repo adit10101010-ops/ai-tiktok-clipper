@@ -1,6 +1,7 @@
 import os
 import glob
 import json
+import math
 import shutil
 import textwrap
 import subprocess
@@ -47,20 +48,26 @@ def cleanup_source_temp():
             pass
 
 def download_video():
-    print("1. Mengunduh video sumber kualitas HD (target 1080p)...")
+    print("1. Mengunduh video sumber kualitas Full HD (target 1080p)...")
     if "drive.google.com" in VIDEO_URL:
         run_cmd(["gdown", "--fuzzy", VIDEO_URL, "-O", "work/source.mp4"])
     else:
         clean_url = VIDEO_URL.split("?si=")[0].split("&si=")[0]
-        fmt = "bv*[height>=720][height<=1080]+ba/bv*[height<=1080]+ba/b[height>=720]/b"
+        fmt = (
+            "bestvideo[height=1080]+bestaudio/"
+            "bestvideo[height>=1080]+bestaudio/"
+            "bv*[height>=720][height<=1080]+ba/"
+            "bv*[height<=1080]+ba/b[height>=720]/b"
+        )
         has_cookies = os.path.exists("cookies.txt") and os.path.getsize("cookies.txt") > 50
 
         strategies = []
         if has_cookies:
-            strategies.append(("Cookies + TV/WebSafari", ["youtube:player_client=tv,web_safari,web"], True))
+            strategies.append(("Cookies + WebSafari/TV", ["youtube:player_client=web_safari,tv,web"], True))
             strategies.append(("Cookies + AndroidVR/MWeb", ["youtube:player_client=android_vr,mweb"], True))
-        strategies.append(("Tanpa Cookies + AndroidVR/TV", ["youtube:player_client=android_vr,tv,web_safari"], False))
-        strategies.append(("Tanpa Cookies + iOS/MWeb", ["youtube:player_client=ios,mweb,web"], False))
+        strategies.append(("Tanpa Cookies + WebSafari/TV", ["youtube:player_client=web_safari,tv"], False))
+        strategies.append(("Tanpa Cookies + AndroidVR/MWeb", ["youtube:player_client=android_vr,mweb,tv"], False))
+        strategies.append(("Tanpa Cookies + iOS/Web", ["youtube:player_client=ios,web"], False))
         strategies.append(("Tanpa Cookies + Default Client", [], False))
 
         best_h = 0
@@ -75,7 +82,7 @@ def download_video():
                 "--retries", "3",
                 "--fragment-retries", "3",
                 "--remote-components", "ejs:github",
-                "-S", "res:1080,fps",
+                "-S", "res:1080,br",
                 "-f", fmt,
                 "--merge-output-format", "mp4",
                 "-o", "work/source.mp4",
@@ -90,13 +97,15 @@ def download_video():
                 run_cmd(cmd)
                 w, h = get_video_resolution("work/source.mp4")
                 print(f"Hasil [{label}]: {w}x{h}")
-                if h >= 720:
+                if h >= 1080:
                     best_h = h
                     if os.path.exists("work/source_best.mp4"):
                         os.remove("work/source_best.mp4")
                     break
                 elif h > best_h:
                     best_h = h
+                    if os.path.exists("work/source_best.mp4"):
+                        os.remove("work/source_best.mp4")
                     shutil.move("work/source.mp4", "work/source_best.mp4")
             except Exception as e:
                 print(f"Jalur [{label}] dilewati ({e}).")
@@ -347,6 +356,144 @@ def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path
     img.save(out_png_path)
     return out_png_path
 
+def find_custom_logo():
+    for path in ["logo.png", "logo.jpg", "logo.jpeg", "logo.webp", "assets/logo.png", "assets/logo.jpg"]:
+        if os.path.exists(path) and os.path.getsize(path) > 500:
+            return path
+    return None
+
+def build_transition_clip(hook_badge, out_trans_mp4):
+    """Membuat jeda transisi grafis/logo animasi 0.90 detik + efek suara whoosh & bass drop."""
+    W, H = 1080, 1920
+    fps = 30
+    total_frames = 27  # 0.90 detik
+    frames_dir = "work/trans_frames"
+    if os.path.exists(frames_dir):
+        shutil.rmtree(frames_dir)
+    os.makedirs(frames_dir, exist_ok=True)
+
+    font_path = get_bold_font_path()
+    try:
+        font_main = ImageFont.truetype(font_path, 48)
+        font_sub = ImageFont.truetype(font_path, 26)
+    except Exception:
+        font_main = ImageFont.load_default()
+        font_sub = ImageFont.load_default()
+
+    logo_path = find_custom_logo()
+    logo_img = None
+    if logo_path:
+        try:
+            raw_logo = Image.open(logo_path).convert("RGBA")
+            raw_logo.thumbnail((250, 250), Image.Resampling.LANCZOS)
+            logo_img = raw_logo
+        except Exception:
+            logo_img = None
+
+    badge_txt = (hook_badge or "PODCAST HIGHLIGHT").upper().strip()
+
+    for f_idx in range(total_frames):
+        progress = f_idx / float(total_frames - 1)
+        ease = 1.0 - ((1.0 - progress) ** 3)
+
+        frame = Image.new("RGBA", (W, H), (7, 11, 20, 255))
+        draw = ImageDraw.Draw(frame)
+
+        # Kilatan cahaya diagonal bergerak (light sweep)
+        sweep_x = int(-400 + progress * (W + 800))
+        draw.polygon(
+            [(sweep_x, 0), (sweep_x + 220, 0), (sweep_x - 160, H), (sweep_x - 380, H)],
+            fill=(250, 204, 21, 22)
+        )
+
+        # Garis aksen horizontal atas & bawah yang melebar dari tengah
+        bar_half = int(420 * ease)
+        cy = H // 2
+        draw.rectangle([W // 2 - bar_half, cy - 235, W // 2 + bar_half, cy - 229], fill=(250, 204, 21, 220))
+        draw.rectangle([W // 2 - bar_half, cy + 229, W // 2 + bar_half, cy + 235], fill=(250, 204, 21, 220))
+
+        # Cincin pulse di belakang ikon/logo
+        ring_r = int(135 + 32 * ease)
+        ring_alpha = max(30, int(190 * (1.0 - progress * 0.65)))
+        draw.ellipse(
+            [W // 2 - ring_r, cy - 55 - ring_r, W // 2 + ring_r, cy - 55 + ring_r],
+            outline=(250, 204, 21, ring_alpha),
+            width=4
+        )
+
+        if logo_img is not None:
+            scale = 0.86 + 0.14 * ease
+            lw = max(1, int(logo_img.width * scale))
+            lh = max(1, int(logo_img.height * scale))
+            resized_logo = logo_img.resize((lw, lh), Image.Resampling.LANCZOS)
+            frame.alpha_composite(resized_logo, (W // 2 - lw // 2, cy - 60 - lh // 2))
+        else:
+            # Ikon tombol Play di dalam lingkaran emas
+            btn_r = int(78 * (0.85 + 0.15 * ease))
+            draw.ellipse(
+                [W // 2 - btn_r, cy - 65 - btn_r, W // 2 + btn_r, cy - 65 + btn_r],
+                fill=(220, 38, 38, 255),
+                outline=(250, 204, 21, 255),
+                width=5
+            )
+            tri_s = int(32 * (0.85 + 0.15 * ease))
+            tri_pts = [
+                (W // 2 - tri_s // 2 + 6, cy - 65 - tri_s),
+                (W // 2 - tri_s // 2 + 6, cy - 65 + tri_s),
+                (W // 2 + tri_s + 4, cy - 65),
+            ]
+            draw.polygon(tri_pts, fill=(255, 255, 255, 255))
+
+        # Teks utama "SIMAK SELENGKAPNYA"
+        main_txt = "SIMAK SELENGKAPNYA"
+        m_bbox = draw.textbbox((0, 0), main_txt, font=font_main)
+        m_w = m_bbox[2] - m_bbox[0]
+        draw.text(((W - m_w) // 2, cy + 68), main_txt, font=font_main, fill=(255, 255, 255, 255))
+
+        # Sub-label kategori
+        sub_txt = f"• {badge_txt} •"
+        s_bbox = draw.textbbox((0, 0), sub_txt, font=font_sub)
+        s_w = s_bbox[2] - s_bbox[0]
+        draw.text(((W - s_w) // 2, cy + 136), sub_txt, font=font_sub, fill=(250, 204, 21, 255))
+
+        # Fade flash di awal (3 frame) dan akhir (3 frame)
+        final_rgb = frame.convert("RGB")
+        if f_idx < 3:
+            alpha = 1.0 - (f_idx / 3.0) * 0.65
+            flash = Image.new("RGB", (W, H), (255, 255, 255))
+            final_rgb = Image.blend(final_rgb, flash, alpha * 0.45)
+        elif f_idx >= total_frames - 3:
+            alpha = ((f_idx - (total_frames - 3)) + 1) / 3.0
+            dark = Image.new("RGB", (W, H), (0, 0, 0))
+            final_rgb = Image.blend(final_rgb, dark, alpha * 0.65)
+
+        final_rgb.save(f"{frames_dir}/f_{f_idx:03d}.png")
+
+    # Sintesis suara Whoosh + Sub-Bass Drop 0.90 detik via FFmpeg
+    afc = (
+        "anoisesrc=d=0.90:c=pink:r=44100:a=0.45,"
+        "bandpass=f=950:w=750,"
+        "afade=t=in:st=0:d=0.18,afade=t=out:st=0.42:d=0.48[whoosh];"
+        "aevalsrc='0.55*sin(2*PI*(115-72*t)*t)*exp(-4.2*t)':s=44100:d=0.90[bass];"
+        "[whoosh][bass]amix=inputs=2:duration=first:normalize=0,"
+        "pan=stereo|c0=c0|c1=c0[outa]"
+    )
+    run_cmd([
+        "ffmpeg", "-y",
+        "-framerate", str(fps),
+        "-i", f"{frames_dir}/f_%03d.png",
+        "-filter_complex", afc,
+        "-map", "0:v", "-map", "[outa]",
+        "-r", str(fps),
+        "-video_track_timescale", "15360",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+        "-t", "0.90",
+        out_trans_mp4
+    ])
+    shutil.rmtree(frames_dir, ignore_errors=True)
+    return out_trans_mp4
+
 def load_dnn_face_detector():
     if not hasattr(cv2, "dnn"):
         return None
@@ -409,274 +556,3 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
     t = start_s
 
     while t < end_s:
-        frame_idx = int(t * fps)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-        ret1, frame1 = cap.read()
-        if not ret1:
-            break
-
-        for _ in range(3):
-            ret2, frame2 = cap.read()
-            if not ret2:
-                frame2 = frame1
-                break
-
-        gray1 = cv2.cvtColor(frame1, cv2.COLOR_BGR2GRAY)
-        gray2 = cv2.cvtColor(frame2, cv2.COLOR_BGR2GRAY)
-
-        faces = detect_faces_dnn(dnn_net, frame1, width, height) if dnn_net is not None else []
-
-        if len(faces) == 1:
-            x, y, w, h = faces[0]
-            last_center = x + w // 2
-        elif len(faces) >= 2:
-            best_score = -1.0
-            chosen_center = last_center
-            for (x, y, w, h) in faces:
-                m_y1 = y + int(h * 0.55)
-                m_y2 = min(height, y + h)
-                m_x1 = x + int(w * 0.20)
-                m_x2 = min(width, x + int(w * 0.80))
-                if m_y2 > m_y1 and m_x2 > m_x1:
-                    roi1 = gray1[m_y1:m_y2, m_x1:m_x2]
-                    roi2 = gray2[m_y1:m_y2, m_x1:m_x2]
-                    motion = float(np.mean(cv2.absdiff(roi1, roi2)))
-                else:
-                    motion = 0.0
-                score = motion * ((w * h) ** 0.25)
-                if score > best_score:
-                    best_score = score
-                    chosen_center = x + w // 2
-            last_center = chosen_center
-        else:
-            y_top, y_bot = int(height * 0.10), int(height * 0.62)
-            diff_roi = cv2.absdiff(gray1[y_top:y_bot, :], gray2[y_top:y_bot, :])
-            col_profile = np.mean(diff_roi, axis=0)
-            kernel_w = max(15, crop_w // 2)
-            smooth_profile = np.convolve(col_profile, np.ones(kernel_w) / kernel_w, mode="same")
-            if float(np.max(smooth_profile)) > 2.5:
-                last_center = int(np.argmax(smooth_profile))
-
-        crop_x = max(0, min(width - crop_w, last_center - crop_w // 2))
-        samples.append((round(t - start_s, 2), int(crop_x)))
-        t += step
-
-    cap.release()
-
-    if not samples:
-        return f"{(width - crop_w) // 2}", crop_w, width, height
-
-    segments = []
-    cur_start = 0.0
-    cur_x = samples[0][1]
-    pending_x = None
-    pending_count = 0
-    threshold = int(crop_w * 0.25)
-
-    for rel_t, sx in samples[1:]:
-        if abs(sx - cur_x) > threshold:
-            if pending_x is not None and abs(sx - pending_x) <= threshold:
-                pending_count += 1
-            else:
-                pending_x = sx
-                pending_count = 1
-
-            if pending_count >= 3:
-                switch_t = max(cur_start + 0.5, round(rel_t - (step * 2), 2))
-                segments.append((cur_start, switch_t, cur_x))
-                cur_start = switch_t
-                cur_x = pending_x
-                pending_x = None
-                pending_count = 0
-        else:
-            cur_x = int(0.7 * cur_x + 0.3 * sx)
-            pending_x = None
-            pending_count = 0
-
-    segments.append((cur_start, round(duration + 0.5, 2), cur_x))
-    print(f"Pergerakan kamera terdeteksi ({len(segments)} segmen fokus pembicara).")
-
-    if len(segments) == 1:
-        x_expr = str(segments[0][2])
-    else:
-        terms = []
-        for idx, (s_t, e_t, x_val) in enumerate(segments):
-            op = "lte" if idx == len(segments) - 1 else "lt"
-            terms.append(f"gte(t,{s_t:.2f})*{op}(t,{e_t:.2f})*{x_val}")
-        x_expr = "+".join(terms)
-
-    return x_expr, crop_w, width, height
-
-def format_ass_time(seconds):
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = seconds % 60
-    return f"{h}:{m:02d}:{s:05.2f}"
-
-def build_ass_subtitle(words, start_s, end_s, ass_path):
-    header = """[Script Info]
-ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Poppins ExtraBold,66,&H0000FFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,0,0,1,7,3,2,70,70,410,1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-    duration = end_s - start_s
-    events = []
-
-    clip_words = [w for w in words if w["end"] >= start_s and w["start"] <= end_s]
-    chunk_size = 3
-    for i in range(0, len(clip_words), chunk_size):
-        chunk = clip_words[i:i + chunk_size]
-        w_start = max(0.0, chunk[0]["start"] - start_s)
-        w_end = min(duration, chunk[-1]["end"] - start_s)
-        if w_end - w_start > 2.8:
-            w_start = max(0.0, w_end - 2.2)
-        if w_end <= w_start:
-            continue
-        text = " ".join([w["word"].strip().upper() for w in chunk])
-        events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},Sub,,0,0,0,,{text}")
-
-    with open(ass_path, "w", encoding="utf-8") as f:
-        f.write(header + "\n".join(events))
-
-def resolve_teaser_window(clip, start_s, end_s, words):
-    duration = end_s - start_s
-    if duration < 15.0:
-        return None
-
-    t_start = float(clip.get("teaser_start") or 0.0)
-    t_end = float(clip.get("teaser_end") or 0.0)
-
-    if t_start < start_s + 6.0 or t_start > end_s - 4.5:
-        t_start = start_s + duration * 0.65
-        t_end = min(end_s - 0.3, t_start + 4.2)
-
-    if t_end > end_s - 0.2:
-        t_end = end_s - 0.2
-    if (t_end - t_start) < 3.0:
-        t_start = max(start_s + 6.0, t_end - 4.2)
-    elif (t_end - t_start) > 5.5:
-        t_end = t_start + 4.8
-
-    if words:
-        cand_starts = [w["start"] for w in words if start_s + 5.0 <= w["start"] <= end_s - 3.5]
-        if cand_starts:
-            best_s = min(cand_starts, key=lambda x: abs(x - t_start))
-            if abs(best_s - t_start) <= 2.0:
-                t_start = best_s
-
-        cand_ends = [w["end"] for w in words if t_start + 2.8 <= w["end"] <= min(end_s - 0.1, t_start + 5.8)]
-        if cand_ends:
-            best_e = min(cand_ends, key=lambda x: abs(x - t_end))
-            t_end = min(end_s - 0.1, best_e + 0.12)
-
-    if t_end - t_start < 2.5 or t_start < start_s + 4.0 or t_end > end_s:
-        return None
-
-    return round(t_start, 3), round(t_end, 3)
-
-def render_clips(clips, transcript_data):
-    print("4. Merender klip vertikal 9:16 Full HD + cuplikan pembuka (cold open)...")
-    words = transcript_data.get("words", [])
-    results_meta = []
-
-    for idx, clip in enumerate(clips, start=1):
-        start_s = float(clip["start"])
-        end_s = float(clip["end"])
-        duration = end_s - start_s
-        main_mp4 = f"work/main_{idx}.mp4"
-        out_mp4 = f"output/klip_{idx}.mp4"
-        ass_file = f"work/sub_{idx}.ass"
-        banner_png = f"work/banner_{idx}.png"
-
-        x_expr, crop_w, _, height = detect_active_speaker_expression("work/source.mp4", start_s, end_s)
-        build_ass_subtitle(words, start_s, end_s, ass_file)
-        create_hook_banner_png(
-            clip.get("hook_title", ""),
-            clip.get("hook_badge", "PODCAST HIGHLIGHT"),
-            clip.get("highlight_words", []),
-            banner_png
-        )
-
-        vf = (
-            f"crop={crop_w}:{height}:'{x_expr}':0,"
-            f"scale=1080:1920:flags=lanczos,"
-            f"setsar=1,"
-            f"unsharp=5:5:0.7:3:3:0.3,"
-            f"ass={ass_file}[base];"
-            f"movie={banner_png}[banner];"
-            f"[base][banner]overlay=(W-w)/2:145"
-        )
-        run_cmd([
-            "ffmpeg", "-y",
-            "-ss", str(start_s),
-            "-i", "work/source.mp4",
-            "-t", str(duration),
-            "-vf", vf,
-            "-r", "30",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-            main_mp4
-        ])
-
-        actual_dur = get_video_duration_sec(main_mp4) or duration
-        teaser_win = resolve_teaser_window(clip, start_s, start_s + actual_dur, words)
-        attached_teaser = False
-
-        if teaser_win is not None:
-            t_start, t_end = teaser_win
-            rel_t_start = max(0.0, t_start - start_s)
-            t_dur = min(t_end - t_start, actual_dur - rel_t_start - 0.1)
-
-            if t_dur >= 2.2:
-                fade_out_st = max(0.1, t_dur - 0.16)
-                a_out_st = max(0.05, t_dur - 0.08)
-
-                fc = (
-                    f"[0:v]scale=1170:2080:flags=lanczos,crop=1080:1920,setsar=1,"
-                    f"fade=t=out:st={fade_out_st:.3f}:d=0.16:color=white[v0];"
-                    f"[0:a]afade=t=in:st=0:d=0.05,afade=t=out:st={a_out_st:.3f}:d=0.08[a0];"
-                    f"[1:v]setsar=1,fade=t=in:st=0:d=0.14:color=white[v1];"
-                    f"[1:a]anull[a1];"
-                    f"[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]"
-                )
-                try:
-                    run_cmd([
-                        "ffmpeg", "-y",
-                        "-ss", f"{rel_t_start:.3f}",
-                        "-t", f"{t_dur:.3f}",
-                        "-i", main_mp4,
-                        "-i", main_mp4,
-                        "-filter_complex", fc,
-                        "-map", "[outv]", "-map", "[outa]",
-                        "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-b:a", "192k",
-                        out_mp4
-                    ])
-                    os.remove(main_mp4)
-                    attached_teaser = True
-                    print(f"Selesai merender HD + Teaser Pembuka {t_dur:.1f}s (total {actual_dur + t_dur:.1f} detik): {out_mp4}")
-                except Exception as e:
-                    print(f"Peringatan concat teaser ({e}), memakai video utama.")
-
-        if not attached_teaser:
-            shutil.move(main_mp4, out_mp4)
-            print(f"Selesai merender HD ({actual_dur:.1f} detik): {out_mp4}")
-
-        clip["file"] = out_mp4
-        results_meta.append(clip)
-
-    with open("output/hasil_kurasi.json", "w", encoding="utf-8") as f:
-        json.dump(results_meta, f, ensure_ascii=False, indent=2)
-
-if __name__ == "__main__":
-    download_video()
-    transcript = transcribe_audio()
-    clips = curate_viral_clips(transcript)
-    render_clips(clips, transcript)
