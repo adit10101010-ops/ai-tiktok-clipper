@@ -546,4 +546,312 @@ def detect_faces_dnn(net, frame, width, height):
 
 
 def detect_active_speaker_expression(video_path, start_s, end_s):
-    cap = cv
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    crop_w = (int(height * 9 / 16) // 2) * 2
+    duration = end_s - start_s
+
+    if crop_w >= width:
+        cap.release()
+        return "0", width, width, height
+
+    dnn_net = load_dnn_face_detector()
+    step = 0.4
+    samples = []
+    last_center = width // 2
+    t = start_s
+
+    while t < end_s:
+        frame_idx = int(t * fps)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+        ret1, frame1 = cap.read()
+        if not ret1:
+            break
+
+        for _ in range(3):
+            ret2, frame2 = cap.read()
+            if not ret2:
+                frame2 = frame1
+                break
+
+        gray1 = cv2.cvtColor(frame1, cv2.COLOR_BGR2GRAY)
+        gray2 = cv2.cvtColor(frame2, cv2.COLOR_BGR2GRAY)
+
+        faces = detect_faces_dnn(dnn_net, frame1, width, height) if dnn_net is not None else []
+
+        if len(faces) == 1:
+            x, y, w, h = faces[0]
+            last_center = x + w // 2
+        elif len(faces) >= 2:
+            best_score = -1.0
+            chosen_center = last_center
+            for (x, y, w, h) in faces:
+                m_y1 = y + int(h * 0.55)
+                m_y2 = min(height, y + h)
+                m_x1 = x + int(w * 0.20)
+                m_x2 = min(width, x + int(w * 0.80))
+                if m_y2 > m_y1 and m_x2 > m_x1:
+                    roi1 = gray1[m_y1:m_y2, m_x1:m_x2]
+                    roi2 = gray2[m_y1:m_y2, m_x1:m_x2]
+                    motion = float(np.mean(cv2.absdiff(roi1, roi2)))
+                else:
+                    motion = 0.0
+                score = motion * ((w * h) ** 0.25)
+                if score > best_score:
+                    best_score = score
+                    chosen_center = x + w // 2
+            last_center = chosen_center
+        else:
+            y_top, y_bot = int(height * 0.10), int(height * 0.62)
+            diff_roi = cv2.absdiff(gray1[y_top:y_bot, :], gray2[y_top:y_bot, :])
+            col_profile = np.mean(diff_roi, axis=0)
+            kernel_w = max(15, crop_w // 2)
+            smooth_profile = np.convolve(col_profile, np.ones(kernel_w) / kernel_w, mode="same")
+            if float(np.max(smooth_profile)) > 2.5:
+                last_center = int(np.argmax(smooth_profile))
+
+        crop_x = max(0, min(width - crop_w, last_center - crop_w // 2))
+        samples.append((round(t - start_s, 2), int(crop_x)))
+        t += step
+
+    cap.release()
+
+    if not samples:
+        return f"{(width - crop_w) // 2}", crop_w, width, height
+
+    segments = []
+    cur_start = 0.0
+    cur_x = samples[0][1]
+    pending_x = None
+    pending_count = 0
+    threshold = int(crop_w * 0.25)
+
+    for rel_t, sx in samples[1:]:
+        if abs(sx - cur_x) > threshold:
+            if pending_x is not None and abs(sx - pending_x) <= threshold:
+                pending_count += 1
+            else:
+                pending_x = sx
+                pending_count = 1
+
+            if pending_count >= 3:
+                switch_t = max(cur_start + 0.5, round(rel_t - (step * 2), 2))
+                segments.append((cur_start, switch_t, cur_x))
+                cur_start = switch_t
+                cur_x = pending_x
+                pending_x = None
+                pending_count = 0
+        else:
+            cur_x = int(0.7 * cur_x + 0.3 * sx)
+            pending_x = None
+            pending_count = 0
+
+    segments.append((cur_start, round(duration + 0.5, 2), cur_x))
+    print(f"Pergerakan kamera terdeteksi ({len(segments)} segmen fokus pembicara).")
+
+    if len(segments) == 1:
+        x_expr = str(segments[0][2])
+    else:
+        terms = []
+        for idx, (s_t, e_t, x_val) in enumerate(segments):
+            op = "lte" if idx == len(segments) - 1 else "lt"
+            terms.append(f"gte(t,{s_t:.2f})*{op}(t,{e_t:.2f})*{x_val}")
+        x_expr = "+".join(terms)
+
+    return x_expr, crop_w, width, height
+
+
+def format_ass_time(seconds):
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = seconds % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+
+def build_ass_subtitle(words, start_s, end_s, ass_path):
+    header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,Poppins ExtraBold,66,&H0000FFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,0,0,1,7,3,2,70,70,410,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    duration = end_s - start_s
+    events = []
+
+    clip_words = [w for w in words if w["end"] >= start_s and w["start"] <= end_s]
+    chunk_size = 3
+    for i in range(0, len(clip_words), chunk_size):
+        chunk = clip_words[i:i + chunk_size]
+        w_start = max(0.0, chunk[0]["start"] - start_s)
+        w_end = min(duration, chunk[-1]["end"] - start_s)
+        if w_end - w_start > 2.8:
+            w_start = max(0.0, w_end - 2.2)
+        if w_end <= w_start:
+            continue
+        text = " ".join([w["word"].strip().upper() for w in chunk])
+        events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},Sub,,0,0,0,,{text}")
+
+    with open(ass_path, "w", encoding="utf-8") as f:
+        f.write(header + "\n".join(events))
+
+
+def resolve_teaser_window(clip, start_s, end_s, words):
+    duration = end_s - start_s
+    if duration < 15.0:
+        return None
+
+    t_start = float(clip.get("teaser_start") or 0.0)
+    t_end = float(clip.get("teaser_end") or 0.0)
+
+    if t_start < start_s + 6.0 or t_start > end_s - 4.5:
+        t_start = start_s + duration * 0.65
+        t_end = min(end_s - 0.3, t_start + 4.2)
+
+    if t_end > end_s - 0.2:
+        t_end = end_s - 0.2
+    if (t_end - t_start) < 3.0:
+        t_start = max(start_s + 6.0, t_end - 4.2)
+    elif (t_end - t_start) > 5.5:
+        t_end = t_start + 4.8
+
+    if words:
+        cand_starts = [w["start"] for w in words if start_s + 5.0 <= w["start"] <= end_s - 3.5]
+        if cand_starts:
+            best_s = min(cand_starts, key=lambda x: abs(x - t_start))
+            if abs(best_s - t_start) <= 2.0:
+                t_start = best_s
+
+        cand_ends = [w["end"] for w in words if t_start + 2.8 <= w["end"] <= min(end_s - 0.1, t_start + 5.8)]
+        if cand_ends:
+            best_e = min(cand_ends, key=lambda x: abs(x - t_end))
+            t_end = min(end_s - 0.1, best_e + 0.12)
+
+    if t_end - t_start < 2.5 or t_start < start_s + 4.0 or t_end > end_s:
+        return None
+
+    return round(t_start, 3), round(t_end, 3)
+
+
+def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, ass_file, banner_png, out_mp4, zoom_punch=False):
+    zoom_filter = "scale=1134:2016:flags=lanczos,crop=1080:1920," if zoom_punch else "scale=1080:1920:flags=lanczos,"
+    vf = (
+        f"crop={crop_w}:{height}:'{x_expr}':0,"
+        f"{zoom_filter}"
+        f"setsar=1,"
+        f"unsharp=5:5:0.70:3:3:0.35,"
+        f"ass={ass_file}[base];"
+        f"movie={banner_png}[banner];"
+        f"[base][banner]overlay=(W-w)/2:145"
+    )
+    run_cmd([
+        "ffmpeg", "-y",
+        "-ss", f"{seg_start:.3f}",
+        "-i", source_mp4,
+        "-t", f"{seg_dur:.3f}",
+        "-vf", vf,
+        "-r", "30",
+        "-video_track_timescale", "15360",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+        out_mp4
+    ])
+
+
+def render_clips(clips, transcript_data):
+    print("4. Merender klip vertikal 9:16 Full HD + teaser + jeda transisi grafis/logo...")
+    words = transcript_data.get("words", [])
+    results_meta = []
+
+    for idx, clip in enumerate(clips, start=1):
+        start_s = float(clip["start"])
+        end_s = float(clip["end"])
+        duration = end_s - start_s
+
+        teaser_mp4 = f"work/teaser_{idx}.mp4"
+        trans_mp4 = f"work/trans_{idx}.mp4"
+        main_mp4 = f"work/main_{idx}.mp4"
+        out_mp4 = f"output/klip_{idx}.mp4"
+
+        ass_main = f"work/sub_main_{idx}.ass"
+        ass_teaser = f"work/sub_teaser_{idx}.ass"
+        banner_png = f"work/banner_{idx}.png"
+
+        create_hook_banner_png(
+            clip.get("hook_title", ""),
+            clip.get("hook_badge", "PODCAST HIGHLIGHT"),
+            clip.get("highlight_words", []),
+            banner_png
+        )
+
+        x_expr_main, crop_w, _, height = detect_active_speaker_expression("work/source.mp4", start_s, end_s)
+        build_ass_subtitle(words, start_s, end_s, ass_main)
+        render_segment_hd(
+            "work/source.mp4", start_s, duration,
+            x_expr_main, crop_w, height, ass_main, banner_png, main_mp4, zoom_punch=False
+        )
+
+        actual_dur = get_video_duration_sec(main_mp4) or duration
+        teaser_win = resolve_teaser_window(clip, start_s, start_s + actual_dur, words)
+        attached_teaser = False
+
+        if teaser_win is not None:
+            t_start, t_end = teaser_win
+            t_dur = t_end - t_start
+            if t_dur >= 2.2:
+                try:
+                    x_expr_t, crop_w_t, _, height_t = detect_active_speaker_expression("work/source.mp4", t_start, t_end)
+                    build_ass_subtitle(words, t_start, t_end, ass_teaser)
+                    render_segment_hd(
+                        "work/source.mp4", t_start, t_dur,
+                        x_expr_t, crop_w_t, height_t, ass_teaser, banner_png, teaser_mp4, zoom_punch=True
+                    )
+
+                    build_transition_clip(clip.get("hook_badge", "PODCAST HIGHLIGHT"), trans_mp4)
+
+                    concat_list = f"work/concat_{idx}.txt"
+                    with open(concat_list, "w", encoding="utf-8") as cf:
+                        cf.write(f"file '{os.path.abspath(teaser_mp4)}'\n")
+                        cf.write(f"file '{os.path.abspath(trans_mp4)}'\n")
+                        cf.write(f"file '{os.path.abspath(main_mp4)}'\n")
+
+                    run_cmd([
+                        "ffmpeg", "-y",
+                        "-f", "concat", "-safe", "0",
+                        "-i", concat_list,
+                        "-c", "copy",
+                        out_mp4
+                    ])
+
+                    for tmp in (teaser_mp4, trans_mp4, main_mp4, concat_list):
+                        if os.path.exists(tmp):
+                            os.remove(tmp)
+
+                    attached_teaser = True
+                    print(f"Selesai merender Full HD + Teaser ({t_dur:.1f}s) + Transisi Jeda: {out_mp4}")
+                except Exception as e:
+                    print(f"Peringatan transisi/teaser ({e}), memakai video utama HD.")
+
+        if not attached_teaser:
+            shutil.move(main_mp4, out_mp4)
+            print(f"Selesai merender Full HD ({actual_dur:.1f} detik): {out_mp4}")
+
+        clip["file"] = out_mp4
+        results_meta.append(clip)
+
+    with open("output/hasil_kurasi.json", "w", encoding="utf-8") as f:
+        json.dump(results_meta, f, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    download_video()
+    transcript = transcribe_audio()
+    clips = curate_viral_clips(transcript)
+    render_clips(clips, transcript)
