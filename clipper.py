@@ -572,8 +572,8 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
     cur_x = samples[0][1]
     pending_x = None
     pending_count = 0
-    threshold = int(crop_w * 0.24)
-    min_seg_dur = 1.4
+    threshold = int(crop_w * 0.18)
+    min_seg_dur = 1.0
 
     for rel_t, sx in samples[1:]:
         if abs(sx - cur_x) > threshold:
@@ -596,7 +596,7 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
             pending_count = 0
 
     segments.append((cur_start, round(duration + 0.5, 2), cur_x))
-    if len(segments) > 25:
+    if len(segments) > 32:
         merged = []
         for s_t, e_t, x_v in segments:
             if merged and (e_t - s_t) < 1.8:
@@ -604,7 +604,7 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
                 merged[-1] = (prev_s, e_t, prev_x)
             else:
                 merged.append((s_t, e_t, x_v))
-        segments = merged[:25]
+        segments = merged[:32]
         if segments:
             segments[-1] = (segments[-1][0], round(duration + 0.5, 2), segments[-1][2])
     print(f"Pergerakan kamera terdeteksi ({len(segments)} potongan cut fokus pembicara).")
@@ -629,6 +629,10 @@ def format_ass_time(seconds):
 
 
 def build_ass_subtitle(words, start_s, end_s, ass_path, highlight_words=None):
+    """
+    Teks dinamis 1-2 kata per kemunculan dengan posisi (\pos), ukuran, dan aksen warna yang berpindah-pindah
+    agar terasa lebih hidup seperti editan podcast modern dan tidak monoton di satu titik.
+    """
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -636,8 +640,8 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Poppins ExtraBold,54,&H00FFFFFF,&H00FFFFFF,&H00090D16,&H40000000,0,0,0,0,100,100,0,0,1,3,1.5,2,84,84,360,1
-Style: Accent,Poppins ExtraBold,60,&H001CE6FF,&H001CE6FF,&H00090D16,&H50000000,-1,0,0,0,104,104,0,0,1,3.5,2,2,84,84,360,1
+Style: Sub,Poppins ExtraBold,58,&H00FFFFFF,&H00FFFFFF,&H00090D16,&H40000000,-1,0,0,0,100,100,0,0,1,3.2,1.5,5,60,60,80,1
+Style: Accent,Poppins ExtraBold,66,&H001CE6FF,&H001CE6FF,&H00090D16,&H50000000,-1,0,0,0,108,108,0,0,1,3.8,2,5,60,60,80,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -646,32 +650,72 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
+    pos_slots = [
+        (540, 1430),
+        (410, 1340),
+        (670, 1380),
+        (540, 1260),
+        (440, 1480),
+        (640, 1290),
+        (540, 1520),
+        (470, 1210),
+    ]
+
     clip_words = [w for w in words if w["end"] >= start_s and w["start"] <= end_s and w["word"].strip()]
-    chunk_size = 3
-    for i in range(0, len(clip_words), chunk_size):
-        chunk = clip_words[i:i + chunk_size]
-        w_start = max(0.0, chunk[0]["start"] - start_s)
-        w_end = min(duration, chunk[-1]["end"] - start_s)
-        if w_end - w_start > 2.6:
-            w_start = max(0.0, w_end - 2.0)
+    idx_group = 0
+    i = 0
+    while i < len(clip_words):
+        w1 = clip_words[i]
+        t1_clean = w1["word"].strip().lower()
+        s1_clean = t1_clean.strip(".,!?\"'")
+
+        take_two = False
+        if i + 1 < len(clip_words):
+            w2 = clip_words[i + 1]
+            t2_clean = w2["word"].strip().lower()
+            s2_clean = t2_clean.strip(".,!?\"'")
+            gap = max(0.0, w2["start"] - w1["end"])
+            if len(s1_clean) <= 6 and len(s2_clean) <= 7 and gap <= 0.35 and (s1_clean not in hl_set or s2_clean not in hl_set):
+                take_two = True
+
+        if take_two:
+            w2 = clip_words[i + 1]
+            w_start = max(0.0, w1["start"] - start_s)
+            w_end = min(duration, w2["end"] - start_s)
+            raw_tokens = [(t1_clean, s1_clean), (t2_clean, s2_clean)]
+            i += 2
+        else:
+            w_start = max(0.0, w1["start"] - start_s)
+            w_end = min(duration, w1["end"] - start_s)
+            raw_tokens = [(t1_clean, s1_clean)]
+            i += 1
+
+        if w_end - w_start < 0.28:
+            w_end = min(duration, w_start + 0.32)
+        if w_end - w_start > 1.8:
+            w_start = max(0.0, w_end - 1.4)
         if w_end <= w_start:
             continue
 
-        styled_tokens = []
-        has_accent = False
-        for item in chunk:
-            clean_token = item["word"].strip().lower()
-            stripped = clean_token.strip(".,!?\"'")
-            if stripped in hl_set:
-                has_accent = True
-                styled_tokens.append(r"{\c&H001CE6FF&\fscx106\fscy106}" + clean_token + r"{\c&H00FFFFFF&\fscx100\fscy100}")
+        px, py = pos_slots[idx_group % len(pos_slots)]
+        px += ((idx_group * 29) % 41) - 20
+        py += ((idx_group * 19) % 31) - 15
+        px = max(260, min(820, px))
+        py = max(1120, min(1620, py))
+
+        has_accent = any(st in hl_set for _, st in raw_tokens)
+        parts = []
+        for tok, st in raw_tokens:
+            if st in hl_set:
+                parts.append(r"{\c&H001CE6FF&\fscx112\fscy112}" + tok + r"{\c&H00FFFFFF&\fscx100\fscy100}")
             else:
-                styled_tokens.append(clean_token)
+                parts.append(tok)
 
         style_name = "Accent" if has_accent else "Sub"
-        text = " ".join(styled_tokens)
-        eff = r"{\fad(70,50)}"
-        events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},{style_name},,0,0,0,,{eff}{text}")
+        text = " ".join(parts)
+        tags = r"{\an5\pos(" + f"{px},{py}" + r")\fad(55,45)}"
+        events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},{style_name},,0,0,0,,{tags}{text}")
+        idx_group += 1
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write(header + "\n".join(events))
