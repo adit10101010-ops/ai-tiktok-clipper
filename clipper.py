@@ -15,7 +15,7 @@ VIDEO_URL = os.environ["VIDEO_URL"].strip()
 NUM_CLIPS = int(os.environ.get("NUM_CLIPS", "3"))
 CLIP_DURATION = os.environ.get("CLIP_DURATION", "60-90 detik").strip()
 ENABLE_TRANSITION = os.environ.get("ENABLE_TRANSITION", "false").strip().lower() in ("1", "true", "yes", "ya")
-SHOW_HOOK_BANNER = os.environ.get("SHOW_HOOK_BANNER", "false").strip().lower() in ("1", "true", "yes", "ya")
+SHOW_HOOK_BANNER = os.environ.get("SHOW_HOOK_BANNER", "true").strip().lower() in ("1", "true", "yes", "ya")
 
 os.makedirs("work", exist_ok=True)
 os.makedirs("output", exist_ok=True)
@@ -284,56 +284,67 @@ def get_bold_font_path():
 
 
 def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path):
-    W, H = 1080, 390
+    """
+    Membuat kartu judul pembuka ala referensi (badge merah di atas + kotak gelap berbingkai emas + teks kapital tegas)
+    untuk ditampilkan pada beberapa detik awal klip.
+    """
+    W, H = 1080, 420
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     font_path = get_bold_font_path()
     try:
-        font_badge = ImageFont.truetype(font_path, 24)
+        font_badge = ImageFont.truetype(font_path, 22)
         font_title = ImageFont.truetype(font_path, 42)
     except Exception:
         font_badge = ImageFont.load_default()
         font_title = ImageFont.load_default()
 
-    badge_text = (hook_badge or "Podcast Highlight").strip()
-    title_text = (hook_title or "").strip()
+    badge_text = (hook_badge or "MINDSET MAHAL").strip().upper()
+    title_text = (hook_title or "").strip().upper()
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
-    lines = textwrap.wrap(title_text, width=26)[:3] or ["Simak penjelasan ini"]
+    lines = textwrap.wrap(title_text, width=25)[:3] or ["SIMAK PENJELASAN INI"]
     line_height = 54
-    box_pad_x = 36
-    box_pad_y = 24
+    box_pad_x = 38
+    box_pad_y = 26
 
     max_w = 0
     for line in lines:
         bbox = draw.textbbox((0, 0), line, font=font_title)
         max_w = max(max_w, bbox[2] - bbox[0])
 
-    card_w = min(W - 110, max(500, max_w + box_pad_x * 2))
-    card_h = len(lines) * line_height + box_pad_y * 2 + 6
+    card_w = min(W - 110, max(540, max_w + box_pad_x * 2))
+    card_h = len(lines) * line_height + box_pad_y * 2 + 12
     card_x1 = (W - card_w) // 2
-    card_y1 = 44
+    card_y1 = 56
     card_x2 = card_x1 + card_w
     card_y2 = card_y1 + card_h
 
     draw.rounded_rectangle(
         [card_x1, card_y1, card_x2, card_y2],
-        radius=20,
-        fill=(15, 23, 42, 185),
-        outline=(250, 204, 21, 190),
-        width=2
+        radius=22,
+        fill=(11, 20, 40, 232),
+        outline=(250, 204, 21, 230),
+        width=3
     )
 
     b_bbox = draw.textbbox((0, 0), badge_text, font=font_badge)
-    b_w = (b_bbox[2] - b_bbox[0]) + 36
-    b_h = 36
+    b_w = (b_bbox[2] - b_bbox[0]) + 34
+    b_h = 34
     b_x1 = (W - b_w) // 2
-    b_y1 = card_y1 - 18
-    draw.rounded_rectangle([b_x1, b_y1, b_x1 + b_w, b_y1 + b_h], radius=18, fill=(234, 179, 8, 235))
-    draw.text((b_x1 + 18, b_y1 + 5), badge_text, font=font_badge, fill=(15, 23, 42, 255))
+    b_y1 = card_y1 - (b_h // 2)
+    draw.rounded_rectangle([b_x1, b_y1, b_x1 + b_w, b_y1 + b_h], radius=10, fill=(220, 38, 38, 255))
+    b_txt_w = b_bbox[2] - b_bbox[0]
+    b_txt_h = b_bbox[3] - b_bbox[1]
+    draw.text(
+        ((W - b_txt_w) // 2, b_y1 + (b_h - b_txt_h) // 2 - 2),
+        badge_text,
+        font=font_badge,
+        fill=(255, 255, 255, 255)
+    )
 
-    curr_y = card_y1 + box_pad_y + 8
+    curr_y = card_y1 + box_pad_y + 12
     space_w = draw.textbbox((0, 0), " ", font=font_title)[2]
     for line in lines:
         words = line.split(" ")
@@ -344,7 +355,7 @@ def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path
         for w, w_width in zip(words, word_widths):
             is_hl = w.lower().strip(".,!?\"'") in hl_set
             color = (250, 204, 21, 255) if is_hl else (255, 255, 255, 255)
-            draw.text((curr_x + 2, curr_y + 2), w, font=font_title, fill=(0, 0, 0, 170))
+            draw.text((curr_x + 2, curr_y + 2), w, font=font_title, fill=(0, 0, 0, 190))
             draw.text((curr_x, curr_y), w, font=font_title, fill=color)
             curr_x += w_width + space_w
         curr_y += line_height
@@ -597,6 +608,7 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
 
     segments.append((cur_start, round(duration + 0.5, 2), cur_x))
     if len(segments) > 32:
+        # Keep top 25 longest segments and merge adjacent short ones cleanly
         merged = []
         for s_t, e_t, x_v in segments:
             if merged and (e_t - s_t) < 1.8:
@@ -760,6 +772,7 @@ def resolve_teaser_window(clip, start_s, end_s, words):
 
 def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, ass_file, banner_png, out_mp4, zoom_punch=False):
     max_zoom = 1.12 if zoom_punch else 1.07
+    # Use clean static/stepped zoom crop so 4K Lanczos scaling never triggers filter expression/OOM exit 234 on GitHub runners
     z_factor = max_zoom
     src_w = max(2, int(round(crop_w / z_factor)) // 2 * 2)
     src_h = max(2, int(round(height / z_factor)) // 2 * 2)
@@ -776,7 +789,13 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, as
     )
 
     if SHOW_HOOK_BANNER and banner_png and os.path.exists(banner_png):
-        vf = f"{base_chain}[base];movie={banner_png}[banner];[base][banner]overlay=(W-w)/2:145"
+        intro_dur = min(6.5, max(2.0, seg_dur * 0.35))
+        fade_out_st = max(0.5, intro_dur - 0.6)
+        vf = (
+            f"{base_chain}[base];"
+            f"movie={banner_png},format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={fade_out_st:.2f}:d=0.60:alpha=1[banner];"
+            f"[base][banner]overlay=(W-w)/2:215:enable='between(t,0,{intro_dur:.2f})'"
+        )
     else:
         vf = base_chain
 
