@@ -15,6 +15,7 @@ GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 VIDEO_URL = os.environ["VIDEO_URL"].strip()
 NUM_CLIPS = int(os.environ.get("NUM_CLIPS", "3"))
 CLIP_DURATION = os.environ.get("CLIP_DURATION", "60-90 detik").strip()
+ENABLE_TRANSITION = os.environ.get("ENABLE_TRANSITION", "false").strip().lower() in ("1", "true", "yes", "ya")
 
 os.makedirs("work", exist_ok=True)
 os.makedirs("output", exist_ok=True)
@@ -206,10 +207,10 @@ Analisis transkrip video berikut dan pilih {NUM_CLIPS} potongan paling berpotens
 Aturan ketat:
 1. Durasi tiap klip utama wajib berada di kisaran {CLIP_DURATION}, dimulai tepat pada kalimat pembuka yang kuat dan ditutup tuntas pada akhir argumen/pembahasan.
 2. 'teaser_start' & 'teaser_end': wajib pilih 1 cuplikan highlight pembuka (cold open) berdurasi 3.5 sampai 5 detik berisi kalimat klimaks/punchline paling menohok yang diambil dari BAGIAN TENGAH ATAU AKHIR klip tersebut (minimal 8 detik setelah 'start' dan minimal 1 detik sebelum 'end'). Cuplikan ini akan diputar di paling awal sebelum klip lengkap dimulai.
-3. 'hook_badge': label kategori singkat 2 KATA HURUF KAPITAL (contoh: "TAMPARAN KERAS", "FAKTA TERSEMBUNYI", "WAJIB TAHU", "MINDSET MAHAL").
-4. 'hook_title': judul pemicu rasa penasaran/emosi 5 sampai 8 KATA HURUF KAPITAL. Hindari kalimat datar/klise; gunakan pola kontras atau pertanyaan menohok (contoh: "PANTAS HIDUPMU STAGNAN TERUS KALAU CIRCLE-NYA BEGINI").
-5. 'highlight_words': daftar 2 sampai 3 kata kunci paling kuat dari 'hook_title' (HURUF KAPITAL persis seperti di hook_title) untuk diwarnai kuning neon.
-6. 'caption': caption TikTok yang memancing komentar + 5 hashtag relevan.
+3. 'hook_badge': label kategori singkat 2 KATA HURUF KAPITAL (contoh: "TAMPARAN KERAS", "FAKTA TERSEMBUNYI", "DILEMA NYATA", "MINDSET MAHAL").
+4. 'hook_title': judul pemicu rasa penasaran/emosi 4 sampai 7 KATA HURUF KAPITAL (singkat, tajam, mudah dibaca sekilas). Hindari kalimat klise seperti "COBA TONTON SAMPAI HABIS" atau pertanyaan bertele-tele; variasikan sudut pandangnya (kontras realitas, dilema dua kubu, atau fakta mengejutkan).
+5. 'highlight_words': daftar 2 kata kunci paling kuat dari 'hook_title' (HURUF KAPITAL persis seperti di hook_title) untuk diwarnai kuning neon.
+6. 'caption': caption TikTok yang memancing komentar spesifik (misalnya memilih dua kubu atau menuliskan opini/pengalaman singkat) + 4 sampai 5 hashtag relevan.
 
 Keluarkan HANYA JSON valid dengan struktur:
 {{
@@ -696,7 +697,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             w_start = max(0.0, w_end - 2.2)
         if w_end <= w_start:
             continue
-        text = " ".join([w["word"].strip().upper() for w in chunk])
+        text = " ".join([w["word"].strip().upper() for w in chunk if w["word"].strip()])
         events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},Sub,,0,0,0,,{text}")
 
     with open(ass_path, "w", encoding="utf-8") as f:
@@ -814,28 +815,50 @@ def render_clips(clips, transcript_data):
                         x_expr_t, crop_w_t, height_t, ass_teaser, banner_png, teaser_mp4, zoom_punch=True
                     )
 
-                    build_transition_clip(clip.get("hook_badge", "PODCAST HIGHLIGHT"), trans_mp4)
-
-                    concat_list = f"work/concat_{idx}.txt"
-                    with open(concat_list, "w", encoding="utf-8") as cf:
-                        cf.write(f"file '{os.path.abspath(teaser_mp4)}'\n")
-                        cf.write(f"file '{os.path.abspath(trans_mp4)}'\n")
-                        cf.write(f"file '{os.path.abspath(main_mp4)}'\n")
-
-                    run_cmd([
-                        "ffmpeg", "-y",
-                        "-f", "concat", "-safe", "0",
-                        "-i", concat_list,
-                        "-c", "copy",
-                        out_mp4
-                    ])
-
-                    for tmp in (teaser_mp4, trans_mp4, main_mp4, concat_list):
-                        if os.path.exists(tmp):
-                            os.remove(tmp)
-
-                    attached_teaser = True
-                    print(f"Selesai merender Full HD + Teaser ({t_dur:.1f}s) + Transisi Jeda: {out_mp4}")
+                    if ENABLE_TRANSITION:
+                        build_transition_clip(clip.get("hook_badge", "PODCAST HIGHLIGHT"), trans_mp4)
+                        concat_list = f"work/concat_{idx}.txt"
+                        with open(concat_list, "w", encoding="utf-8") as cf:
+                            cf.write(f"file '{os.path.abspath(teaser_mp4)}'\n")
+                            cf.write(f"file '{os.path.abspath(trans_mp4)}'\n")
+                            cf.write(f"file '{os.path.abspath(main_mp4)}'\n")
+                        run_cmd([
+                            "ffmpeg", "-y",
+                            "-f", "concat", "-safe", "0",
+                            "-i", concat_list,
+                            "-c", "copy",
+                            out_mp4
+                        ])
+                        for tmp in (teaser_mp4, trans_mp4, main_mp4, concat_list):
+                            if os.path.exists(tmp):
+                                os.remove(tmp)
+                        attached_teaser = True
+                        print(f"Selesai merender Full HD + Teaser ({t_dur:.1f}s) + Transisi Jeda: {out_mp4}")
+                    else:
+                        xfade_offset = max(0.1, round(t_dur - 0.18, 3))
+                        run_cmd([
+                            "ffmpeg", "-y",
+                            "-i", teaser_mp4,
+                            "-i", main_mp4,
+                            "-filter_complex",
+                            f"[0:v]settb=AVTB,fps=30[v0];"
+                            f"[1:v]settb=AVTB,fps=30[v1];"
+                            f"[v0][v1]xfade=transition=slideleft:duration=0.18:offset={xfade_offset},format=yuv420p[outv];"
+                            f"[0:a]aresample=44100,asetpts=PTS-STARTPTS[a0];"
+                            f"[1:a]aresample=44100,asetpts=PTS-STARTPTS[a1];"
+                            f"[a0][a1]acrossfade=d=0.12:c1=tri:c2=tri[outa]",
+                            "-map", "[outv]", "-map", "[outa]",
+                            "-r", "30",
+                            "-video_track_timescale", "15360",
+                            "-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                            out_mp4
+                        ])
+                        for tmp in (teaser_mp4, trans_mp4, main_mp4):
+                            if os.path.exists(tmp):
+                                os.remove(tmp)
+                        attached_teaser = True
+                        print(f"Selesai merender Full HD + Teaser ({t_dur:.1f}s) sambung mulus tanpa jeda: {out_mp4}")
                 except Exception as e:
                     print(f"Peringatan transisi/teaser ({e}), memakai video utama HD.")
 
