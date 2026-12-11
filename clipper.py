@@ -1,7 +1,6 @@
 import os
 import glob
 import json
-import math
 import shutil
 import textwrap
 import subprocess
@@ -16,6 +15,7 @@ VIDEO_URL = os.environ["VIDEO_URL"].strip()
 NUM_CLIPS = int(os.environ.get("NUM_CLIPS", "3"))
 CLIP_DURATION = os.environ.get("CLIP_DURATION", "60-90 detik").strip()
 ENABLE_TRANSITION = os.environ.get("ENABLE_TRANSITION", "false").strip().lower() in ("1", "true", "yes", "ya")
+SHOW_HOOK_BANNER = os.environ.get("SHOW_HOOK_BANNER", "false").strip().lower() in ("1", "true", "yes", "ya")
 
 os.makedirs("work", exist_ok=True)
 os.makedirs("output", exist_ok=True)
@@ -59,7 +59,6 @@ def download_video():
         run_cmd(["gdown", "--fuzzy", VIDEO_URL, "-O", "work/source.mp4"])
     else:
         clean_url = VIDEO_URL.split("?si=")[0].split("&si=")[0]
-        # Izinkan hingga 2160p (4K) / 1440p karena crop vertikal 9:16 memotong ~68% lebar layar
         fmt = (
             "bestvideo[height<=2160]+bestaudio/"
             "bestvideo+bestaudio/"
@@ -201,15 +200,15 @@ def curate_viral_clips(transcript_data):
     )
 
     prompt = f"""
-Kamu adalah creative director & editor viral TikTok Indonesia (niche podcast, mindset, bisnis, berita).
+Kamu adalah creative director & editor viral TikTok Indonesia (niche podcast, relasi, pertemanan, keluarga, mindset, bisnis).
 Analisis transkrip video berikut dan pilih {NUM_CLIPS} potongan paling berpotensi FYP (kontroversial, tamparan realitas, fakta mengejutkan, atau perdebatan tajam).
 
 Aturan ketat:
 1. Durasi tiap klip utama wajib berada di kisaran {CLIP_DURATION}, dimulai tepat pada kalimat pembuka yang kuat dan ditutup tuntas pada akhir argumen/pembahasan.
 2. 'teaser_start' & 'teaser_end': wajib pilih 1 cuplikan highlight pembuka (cold open) berdurasi 3.5 sampai 5 detik berisi kalimat klimaks/punchline paling menohok yang diambil dari BAGIAN TENGAH ATAU AKHIR klip tersebut (minimal 8 detik setelah 'start' dan minimal 1 detik sebelum 'end'). Cuplikan ini akan diputar di paling awal sebelum klip lengkap dimulai.
-3. 'hook_badge': label kategori singkat 2 KATA HURUF KAPITAL (contoh: "TAMPARAN KERAS", "FAKTA TERSEMBUNYI", "DILEMA NYATA", "MINDSET MAHAL").
-4. 'hook_title': judul pemicu rasa penasaran/emosi 4 sampai 7 KATA HURUF KAPITAL (singkat, tajam, mudah dibaca sekilas). Hindari kalimat klise seperti "COBA TONTON SAMPAI HABIS" atau pertanyaan bertele-tele; variasikan sudut pandangnya (kontras realitas, dilema dua kubu, atau fakta mengejutkan).
-5. 'highlight_words': daftar 2 kata kunci paling kuat dari 'hook_title' (HURUF KAPITAL persis seperti di hook_title) untuk diwarnai kuning neon.
+3. 'hook_badge': label kategori singkat 2 kata (contoh: "Tamparan Keras", "Fakta Tersembunyi", "Dilema Nyata", "Realita Pahit").
+4. 'hook_title': judul pemicu rasa penasaran 4 sampai 7 kata (singkat, tajam, gaya kalimat natural seperti editor podcast modern; hindari "coba tonton sampai habis").
+5. 'highlight_words': daftar 2 kata kunci paling kuat dari kalimat untuk diberi penekanan warna emas/kuning.
 6. 'caption': caption TikTok yang memancing komentar spesifik (misalnya memilih dua kubu atau menuliskan opini/pengalaman singkat) + 4 sampai 5 hashtag relevan.
 
 Keluarkan HANYA JSON valid dengan struktur:
@@ -221,10 +220,10 @@ Keluarkan HANYA JSON valid dengan struktur:
       "teaser_start": 178.2,
       "teaser_end": 182.6,
       "viral_score": 94,
-      "hook_badge": "TAMPARAN KERAS",
-      "hook_title": "PANTAS HIDUPMU STAGNAN TERUS KALAU CIRCLE-NYA BEGINI",
-      "highlight_words": ["STAGNAN", "TERUS", "CIRCLE-NYA"],
-      "caption": "Setuju atau nggak sama pernyataan ini? Tulis pendapat kalian di bawah! #podcastindonesia #mindset #fyp",
+      "hook_badge": "Tamparan Keras",
+      "hook_title": "temanmu ya pasangan hidupmu sendiri",
+      "highlight_words": ["pasangan", "hidupmu"],
+      "caption": "Kalau circle mulai menyempit, menurut kalian mana yang paling bertahan? Tulis pendapat kalian di bawah! #podcastindonesia #relasi #obrolan #fyp",
       "reason": "Alasan singkat kenapa segmen ini berpotensi viral"
     }}
   ]
@@ -292,75 +291,60 @@ def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path
     font_path = get_bold_font_path()
     try:
         font_badge = ImageFont.truetype(font_path, 24)
-        font_title = ImageFont.truetype(font_path, 44)
+        font_title = ImageFont.truetype(font_path, 42)
     except Exception:
         font_badge = ImageFont.load_default()
         font_title = ImageFont.load_default()
 
-    badge_text = (hook_badge or "PODCAST HIGHLIGHT").upper().strip()
-    title_text = (hook_title or "").upper().strip()
-    hl_set = {w.upper().strip(".,!?\"'") for w in (highlight_words or [])}
+    badge_text = (hook_badge or "Podcast Highlight").strip()
+    title_text = (hook_title or "").strip()
+    hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
-    lines = textwrap.wrap(title_text, width=25)[:3] or ["SIMAK PENJELASAN INI"]
-    line_height = 56
-    box_pad_x = 40
-    box_pad_y = 26
+    lines = textwrap.wrap(title_text, width=26)[:3] or ["Simak penjelasan ini"]
+    line_height = 54
+    box_pad_x = 36
+    box_pad_y = 24
 
     max_w = 0
     for line in lines:
         bbox = draw.textbbox((0, 0), line, font=font_title)
         max_w = max(max_w, bbox[2] - bbox[0])
 
-    card_w = min(W - 96, max(520, max_w + box_pad_x * 2))
-    card_h = len(lines) * line_height + box_pad_y * 2 + 8
+    card_w = min(W - 110, max(500, max_w + box_pad_x * 2))
+    card_h = len(lines) * line_height + box_pad_y * 2 + 6
     card_x1 = (W - card_w) // 2
     card_y1 = 44
     card_x2 = card_x1 + card_w
     card_y2 = card_y1 + card_h
 
     draw.rounded_rectangle(
-        [card_x1 + 5, card_y1 + 8, card_x2 + 5, card_y2 + 8],
-        radius=24,
-        fill=(0, 0, 0, 175)
-    )
-    draw.rounded_rectangle(
         [card_x1, card_y1, card_x2, card_y2],
-        radius=24,
-        fill=(11, 17, 32, 232),
-        outline=(250, 204, 21, 255),
-        width=4
+        radius=20,
+        fill=(15, 23, 42, 185),
+        outline=(250, 204, 21, 190),
+        width=2
     )
 
     b_bbox = draw.textbbox((0, 0), badge_text, font=font_badge)
-    b_w = (b_bbox[2] - b_bbox[0]) + 42
-    b_h = 40
+    b_w = (b_bbox[2] - b_bbox[0]) + 36
+    b_h = 36
     b_x1 = (W - b_w) // 2
-    b_y1 = card_y1 - 20
-    draw.rounded_rectangle(
-        [b_x1, b_y1, b_x1 + b_w, b_y1 + b_h],
-        radius=20,
-        fill=(220, 38, 38, 255)
-    )
-    draw.text(
-        (b_x1 + 21, b_y1 + 6),
-        badge_text,
-        font=font_badge,
-        fill=(255, 255, 255, 255)
-    )
+    b_y1 = card_y1 - 18
+    draw.rounded_rectangle([b_x1, b_y1, b_x1 + b_w, b_y1 + b_h], radius=18, fill=(234, 179, 8, 235))
+    draw.text((b_x1 + 18, b_y1 + 5), badge_text, font=font_badge, fill=(15, 23, 42, 255))
 
-    curr_y = card_y1 + box_pad_y + 10
+    curr_y = card_y1 + box_pad_y + 8
+    space_w = draw.textbbox((0, 0), " ", font=font_title)[2]
     for line in lines:
         words = line.split(" ")
-        space_w = draw.textbbox((0, 0), " ", font=font_title)[2]
         word_widths = [draw.textbbox((0, 0), w, font=font_title)[2] for w in words]
         total_line_w = sum(word_widths) + space_w * (len(words) - 1)
         curr_x = (W - total_line_w) // 2
 
         for w, w_width in zip(words, word_widths):
-            clean_w = w.strip(".,!?\"'")
-            is_hl = clean_w in hl_set
+            is_hl = w.lower().strip(".,!?\"'") in hl_set
             color = (250, 204, 21, 255) if is_hl else (255, 255, 255, 255)
-            draw.text((curr_x + 2, curr_y + 2), w, font=font_title, fill=(0, 0, 0, 220))
+            draw.text((curr_x + 2, curr_y + 2), w, font=font_title, fill=(0, 0, 0, 170))
             draw.text((curr_x, curr_y), w, font=font_title, fill=color)
             curr_x += w_width + space_w
         curr_y += line_height
@@ -377,7 +361,7 @@ def find_custom_logo():
 
 
 def build_transition_clip(hook_badge, out_trans_mp4):
-    """Membuat jeda transisi grafis/logo animasi 0.90 detik + efek suara whoosh & bass drop."""
+    """Membuat jeda transisi grafis/logo animasi 0.90 detik bila ENABLE_TRANSITION diaktifkan."""
     W, H = 1080, 1920
     fps = 30
     total_frames = 27
@@ -388,7 +372,7 @@ def build_transition_clip(hook_badge, out_trans_mp4):
 
     font_path = get_bold_font_path()
     try:
-        font_main = ImageFont.truetype(font_path, 48)
+        font_main = ImageFont.truetype(font_path, 46)
         font_sub = ImageFont.truetype(font_path, 26)
     except Exception:
         font_main = ImageFont.load_default()
@@ -404,33 +388,14 @@ def build_transition_clip(hook_badge, out_trans_mp4):
         except Exception:
             logo_img = None
 
-    badge_txt = (hook_badge or "PODCAST HIGHLIGHT").upper().strip()
+    badge_txt = (hook_badge or "Podcast Highlight").strip()
+    cy = H // 2
 
     for f_idx in range(total_frames):
         progress = f_idx / float(total_frames - 1)
         ease = 1.0 - ((1.0 - progress) ** 3)
-
         frame = Image.new("RGBA", (W, H), (7, 11, 20, 255))
         draw = ImageDraw.Draw(frame)
-
-        sweep_x = int(-400 + progress * (W + 800))
-        draw.polygon(
-            [(sweep_x, 0), (sweep_x + 220, 0), (sweep_x - 160, H), (sweep_x - 380, H)],
-            fill=(250, 204, 21, 22)
-        )
-
-        bar_half = int(420 * ease)
-        cy = H // 2
-        draw.rectangle([W // 2 - bar_half, cy - 235, W // 2 + bar_half, cy - 229], fill=(250, 204, 21, 220))
-        draw.rectangle([W // 2 - bar_half, cy + 229, W // 2 + bar_half, cy + 235], fill=(250, 204, 21, 220))
-
-        ring_r = int(135 + 32 * ease)
-        ring_alpha = max(30, int(190 * (1.0 - progress * 0.65)))
-        draw.ellipse(
-            [W // 2 - ring_r, cy - 55 - ring_r, W // 2 + ring_r, cy - 55 + ring_r],
-            outline=(250, 204, 21, ring_alpha),
-            width=4
-        )
 
         if logo_img is not None:
             scale = 0.86 + 0.14 * ease
@@ -444,44 +409,23 @@ def build_transition_clip(hook_badge, out_trans_mp4):
                 [W // 2 - btn_r, cy - 65 - btn_r, W // 2 + btn_r, cy - 65 + btn_r],
                 fill=(220, 38, 38, 255),
                 outline=(250, 204, 21, 255),
-                width=5
+                width=4
             )
-            tri_s = int(32 * (0.85 + 0.15 * ease))
-            tri_pts = [
-                (W // 2 - tri_s // 2 + 6, cy - 65 - tri_s),
-                (W // 2 - tri_s // 2 + 6, cy - 65 + tri_s),
-                (W // 2 + tri_s + 4, cy - 65),
-            ]
-            draw.polygon(tri_pts, fill=(255, 255, 255, 255))
 
-        main_txt = "SIMAK SELENGKAPNYA"
-        m_bbox = draw.textbbox((0, 0), main_txt, font=font_main)
-        m_w = m_bbox[2] - m_bbox[0]
+        main_txt = "Simak selengkapnya"
+        m_w = draw.textbbox((0, 0), main_txt, font=font_main)[2]
         draw.text(((W - m_w) // 2, cy + 68), main_txt, font=font_main, fill=(255, 255, 255, 255))
 
         sub_txt = f"• {badge_txt} •"
-        s_bbox = draw.textbbox((0, 0), sub_txt, font=font_sub)
-        s_w = s_bbox[2] - s_bbox[0]
-        draw.text(((W - s_w) // 2, cy + 136), sub_txt, font=font_sub, fill=(250, 204, 21, 255))
+        s_w = draw.textbbox((0, 0), sub_txt, font=font_sub)[2]
+        draw.text(((W - s_w) // 2, cy + 132), sub_txt, font=font_sub, fill=(250, 204, 21, 255))
 
-        final_rgb = frame.convert("RGB")
-        if f_idx < 3:
-            alpha = 1.0 - (f_idx / 3.0) * 0.65
-            flash = Image.new("RGB", (W, H), (255, 255, 255))
-            final_rgb = Image.blend(final_rgb, flash, alpha * 0.45)
-        elif f_idx >= total_frames - 3:
-            alpha = ((f_idx - (total_frames - 3)) + 1) / 3.0
-            dark = Image.new("RGB", (W, H), (0, 0, 0))
-            final_rgb = Image.blend(final_rgb, dark, alpha * 0.65)
-
-        final_rgb.save(f"{frames_dir}/f_{f_idx:03d}.png")
+        frame.convert("RGB").save(f"{frames_dir}/f_{f_idx:03d}.png")
 
     afc = (
-        "anoisesrc=d=0.90:c=pink:r=44100:a=0.45,"
+        "anoisesrc=d=0.90:c=pink:r=44100:a=0.35,"
         "bandpass=f=950:w=750,"
-        "afade=t=in:st=0:d=0.18,afade=t=out:st=0.42:d=0.48[whoosh];"
-        "aevalsrc='0.55*sin(2*PI*(115-72*t)*t)*exp(-4.2*t)':s=44100:d=0.90[bass];"
-        "[whoosh][bass]amix=inputs=2:duration=first:normalize=0,"
+        "afade=t=in:st=0:d=0.15,afade=t=out:st=0.45:d=0.45[whoosh];"
         "pan=stereo|c0=c0|c1=c0[outa]"
     )
     run_cmd([
@@ -547,6 +491,7 @@ def detect_faces_dnn(net, frame, width, height):
 
 
 def detect_active_speaker_expression(video_path, start_s, end_s):
+    """Mendeteksi fokus pembicara dengan potongan tegas (hard-cut antar pembicara) agar terasa seperti editan potong/cut sinematik."""
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -559,7 +504,7 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
         return "0", width, width, height
 
     dnn_net = load_dnn_face_detector()
-    step = 0.4
+    step = 0.35
     samples = []
     last_center = width // 2
     t = start_s
@@ -627,7 +572,7 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
     cur_x = samples[0][1]
     pending_x = None
     pending_count = 0
-    threshold = int(crop_w * 0.25)
+    threshold = int(crop_w * 0.22)
 
     for rel_t, sx in samples[1:]:
         if abs(sx - cur_x) > threshold:
@@ -637,20 +582,19 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
                 pending_x = sx
                 pending_count = 1
 
-            if pending_count >= 3:
-                switch_t = max(cur_start + 0.5, round(rel_t - (step * 2), 2))
+            if pending_count >= 2:
+                switch_t = max(cur_start + 0.6, round(rel_t - step, 2))
                 segments.append((cur_start, switch_t, cur_x))
                 cur_start = switch_t
                 cur_x = pending_x
                 pending_x = None
                 pending_count = 0
         else:
-            cur_x = int(0.7 * cur_x + 0.3 * sx)
             pending_x = None
             pending_count = 0
 
     segments.append((cur_start, round(duration + 0.5, 2), cur_x))
-    print(f"Pergerakan kamera terdeteksi ({len(segments)} segmen fokus pembicara).")
+    print(f"Pergerakan kamera terdeteksi ({len(segments)} potongan cut fokus pembicara).")
 
     if len(segments) == 1:
         x_expr = str(segments[0][2])
@@ -671,7 +615,7 @@ def format_ass_time(seconds):
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
-def build_ass_subtitle(words, start_s, end_s, ass_path):
+def build_ass_subtitle(words, start_s, end_s, ass_path, highlight_words=None):
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -679,26 +623,42 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Poppins ExtraBold,66,&H0000FFFF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,0,0,1,7,3,2,70,70,410,1
+Style: Sub,Poppins ExtraBold,54,&H00FFFFFF,&H00FFFFFF,&H00090D16,&H40000000,0,0,0,0,100,100,0,0,1,3,1.5,2,84,84,360,1
+Style: Accent,Poppins ExtraBold,60,&H001CE6FF,&H001CE6FF,&H00090D16,&H50000000,-1,0,0,0,104,104,0,0,1,3.5,2,2,84,84,360,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     duration = end_s - start_s
     events = []
+    hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
-    clip_words = [w for w in words if w["end"] >= start_s and w["start"] <= end_s]
+    clip_words = [w for w in words if w["end"] >= start_s and w["start"] <= end_s and w["word"].strip()]
     chunk_size = 3
     for i in range(0, len(clip_words), chunk_size):
         chunk = clip_words[i:i + chunk_size]
         w_start = max(0.0, chunk[0]["start"] - start_s)
         w_end = min(duration, chunk[-1]["end"] - start_s)
-        if w_end - w_start > 2.8:
-            w_start = max(0.0, w_end - 2.2)
+        if w_end - w_start > 2.6:
+            w_start = max(0.0, w_end - 2.0)
         if w_end <= w_start:
             continue
-        text = " ".join([w["word"].strip().upper() for w in chunk if w["word"].strip()])
-        events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},Sub,,0,0,0,,{text}")
+
+        styled_tokens = []
+        has_accent = False
+        for item in chunk:
+            clean_token = item["word"].strip().lower()
+            stripped = clean_token.strip(".,!?\"'")
+            if stripped in hl_set:
+                has_accent = True
+                styled_tokens.append(r"{\c&H001CE6FF&\fscx106\fscy106}" + clean_token + r"{\c&H00FFFFFF&\fscx100\fscy100}")
+            else:
+                styled_tokens.append(clean_token)
+
+        style_name = "Accent" if has_accent else "Sub"
+        text = " ".join(styled_tokens)
+        eff = r"{\fad(70,50)}"
+        events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},{style_name},,0,0,0,,{eff}{text}")
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write(header + "\n".join(events))
@@ -742,16 +702,24 @@ def resolve_teaser_window(clip, start_s, end_s, words):
 
 
 def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, ass_file, banner_png, out_mp4, zoom_punch=False):
-    zoom_filter = "scale=1134:2016:flags=lanczos,crop=1080:1920," if zoom_punch else "scale=1080:1920:flags=lanczos,"
-    vf = (
+    max_zoom = 1.12 if zoom_punch else 1.07
+    zoom_expr = f"1.0+({max_zoom - 1.0:.3f})*min(t/{max(seg_dur, 1.0):.3f},1.0)"
+
+    base_chain = (
         f"crop={crop_w}:{height}:'{x_expr}':0,"
-        f"{zoom_filter}"
+        f"scale=1080:1920:flags=lanczos,"
+        f"scale=iw*({zoom_expr}):ih*({zoom_expr}):eval=frame:flags=lanczos,"
+        f"crop=1080:1920:(iw-1080)/2:(ih-1920)/2:exact=1,"
         f"setsar=1,"
-        f"unsharp=5:5:0.70:3:3:0.35,"
-        f"ass={ass_file}[base];"
-        f"movie={banner_png}[banner];"
-        f"[base][banner]overlay=(W-w)/2:145"
+        f"unsharp=5:5:0.65:3:3:0.30,"
+        f"ass={ass_file}"
     )
+
+    if SHOW_HOOK_BANNER and banner_png and os.path.exists(banner_png):
+        vf = f"{base_chain}[base];movie={banner_png}[banner];[base][banner]overlay=(W-w)/2:145"
+    else:
+        vf = base_chain
+
     run_cmd([
         "ffmpeg", "-y",
         "-ss", f"{seg_start:.3f}",
@@ -767,7 +735,7 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, as
 
 
 def render_clips(clips, transcript_data):
-    print("4. Merender klip vertikal 9:16 Full HD + teaser + jeda transisi grafis/logo...")
+    print("4. Merender klip vertikal 9:16 Full HD (sorot kamera zoom/cut sinematik + teks dinamis)...")
     words = transcript_data.get("words", [])
     results_meta = []
 
@@ -775,6 +743,7 @@ def render_clips(clips, transcript_data):
         start_s = float(clip["start"])
         end_s = float(clip["end"])
         duration = end_s - start_s
+        hl_words = clip.get("highlight_words", [])
 
         teaser_mp4 = f"work/teaser_{idx}.mp4"
         trans_mp4 = f"work/trans_{idx}.mp4"
@@ -785,15 +754,16 @@ def render_clips(clips, transcript_data):
         ass_teaser = f"work/sub_teaser_{idx}.ass"
         banner_png = f"work/banner_{idx}.png"
 
-        create_hook_banner_png(
-            clip.get("hook_title", ""),
-            clip.get("hook_badge", "PODCAST HIGHLIGHT"),
-            clip.get("highlight_words", []),
-            banner_png
-        )
+        if SHOW_HOOK_BANNER:
+            create_hook_banner_png(
+                clip.get("hook_title", ""),
+                clip.get("hook_badge", "Podcast Highlight"),
+                hl_words,
+                banner_png
+            )
 
         x_expr_main, crop_w, _, height = detect_active_speaker_expression("work/source.mp4", start_s, end_s)
-        build_ass_subtitle(words, start_s, end_s, ass_main)
+        build_ass_subtitle(words, start_s, end_s, ass_main, highlight_words=hl_words)
         render_segment_hd(
             "work/source.mp4", start_s, duration,
             x_expr_main, crop_w, height, ass_main, banner_png, main_mp4, zoom_punch=False
@@ -809,14 +779,14 @@ def render_clips(clips, transcript_data):
             if t_dur >= 2.2:
                 try:
                     x_expr_t, crop_w_t, _, height_t = detect_active_speaker_expression("work/source.mp4", t_start, t_end)
-                    build_ass_subtitle(words, t_start, t_end, ass_teaser)
+                    build_ass_subtitle(words, t_start, t_end, ass_teaser, highlight_words=hl_words)
                     render_segment_hd(
                         "work/source.mp4", t_start, t_dur,
                         x_expr_t, crop_w_t, height_t, ass_teaser, banner_png, teaser_mp4, zoom_punch=True
                     )
 
                     if ENABLE_TRANSITION:
-                        build_transition_clip(clip.get("hook_badge", "PODCAST HIGHLIGHT"), trans_mp4)
+                        build_transition_clip(clip.get("hook_badge", "Podcast Highlight"), trans_mp4)
                         concat_list = f"work/concat_{idx}.txt"
                         with open(concat_list, "w", encoding="utf-8") as cf:
                             cf.write(f"file '{os.path.abspath(teaser_mp4)}'\n")
@@ -858,7 +828,7 @@ def render_clips(clips, transcript_data):
                             if os.path.exists(tmp):
                                 os.remove(tmp)
                         attached_teaser = True
-                        print(f"Selesai merender Full HD + Teaser ({t_dur:.1f}s) sambung mulus tanpa jeda: {out_mp4}")
+                        print(f"Selesai merender Full HD + Teaser ({t_dur:.1f}s) sambung mulus: {out_mp4}")
                 except Exception as e:
                     print(f"Peringatan transisi/teaser ({e}), memakai video utama HD.")
 
