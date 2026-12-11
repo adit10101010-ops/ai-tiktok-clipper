@@ -572,7 +572,8 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
     cur_x = samples[0][1]
     pending_x = None
     pending_count = 0
-    threshold = int(crop_w * 0.22)
+    threshold = int(crop_w * 0.24)
+    min_seg_dur = 1.4
 
     for rel_t, sx in samples[1:]:
         if abs(sx - cur_x) > threshold:
@@ -582,11 +583,12 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
                 pending_x = sx
                 pending_count = 1
 
-            if pending_count >= 2:
-                switch_t = max(cur_start + 0.6, round(rel_t - step, 2))
-                segments.append((cur_start, switch_t, cur_x))
-                cur_start = switch_t
-                cur_x = pending_x
+            if pending_count >= 3:
+                switch_t = round(rel_t - (step * 2), 2)
+                if switch_t - cur_start >= min_seg_dur:
+                    segments.append((cur_start, switch_t, cur_x))
+                    cur_start = switch_t
+                    cur_x = pending_x
                 pending_x = None
                 pending_count = 0
         else:
@@ -594,6 +596,17 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
             pending_count = 0
 
     segments.append((cur_start, round(duration + 0.5, 2), cur_x))
+    if len(segments) > 25:
+        merged = []
+        for s_t, e_t, x_v in segments:
+            if merged and (e_t - s_t) < 1.8:
+                prev_s, _, prev_x = merged[-1]
+                merged[-1] = (prev_s, e_t, prev_x)
+            else:
+                merged.append((s_t, e_t, x_v))
+        segments = merged[:25]
+        if segments:
+            segments[-1] = (segments[-1][0], round(duration + 0.5, 2), segments[-1][2])
     print(f"Pergerakan kamera terdeteksi ({len(segments)} potongan cut fokus pembicara).")
 
     if len(segments) == 1:
@@ -703,13 +716,16 @@ def resolve_teaser_window(clip, start_s, end_s, words):
 
 def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, ass_file, banner_png, out_mp4, zoom_punch=False):
     max_zoom = 1.12 if zoom_punch else 1.07
-    zoom_expr = f"1.0+({max_zoom - 1.0:.3f})*min(t/{max(seg_dur, 1.0):.3f},1.0)"
+    z_factor = max_zoom
+    src_w = max(2, int(round(crop_w / z_factor)) // 2 * 2)
+    src_h = max(2, int(round(height / z_factor)) // 2 * 2)
+    dx = max(0, (crop_w - src_w) // 2)
+    dy = max(0, (height - src_h) // 2)
+    x_zoomed = f"({x_expr})+{dx}" if "+" in x_expr or "*" in x_expr else str(int(x_expr) + dx)
 
     base_chain = (
-        f"crop={crop_w}:{height}:'{x_expr}':0,"
+        f"crop={src_w}:{src_h}:'{x_zoomed}':{dy},"
         f"scale=1080:1920:flags=lanczos,"
-        f"scale=iw*({zoom_expr}):ih*({zoom_expr}):eval=frame:flags=lanczos,"
-        f"crop=1080:1920:(iw-1080)/2:(ih-1920)/2:exact=1,"
         f"setsar=1,"
         f"unsharp=5:5:0.65:3:3:0.30,"
         f"ass={ass_file}"
@@ -728,7 +744,7 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, as
         "-vf", vf,
         "-r", "30",
         "-video_track_timescale", "15360",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
         out_mp4
     ])
