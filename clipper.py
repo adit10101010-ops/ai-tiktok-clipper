@@ -54,13 +54,14 @@ def cleanup_source_temp():
 
 
 def download_video():
-    print("1. Mengunduh video sumber kualitas tertinggi (hingga 4K/1440p/1080p agar hasil crop 9:16 tetap tajam)...")
+    print("1. Mengunduh video sumber kualitas tinggi (hingga 1440p/1080p agar crop 9:16 tetap tajam & unduhan cepat)...")
     if "drive.google.com" in VIDEO_URL:
         run_cmd(["gdown", "--fuzzy", VIDEO_URL, "-O", "work/source.mp4"])
     else:
         clean_url = VIDEO_URL.split("?si=")[0].split("&si=")[0]
         fmt = (
-            "bestvideo[height<=2160]+bestaudio/"
+            "bestvideo[height<=1440]+bestaudio/"
+            "bestvideo[height<=1080]+bestaudio/"
             "bestvideo+bestaudio/"
             "bv*+ba/b"
         )
@@ -88,7 +89,7 @@ def download_video():
                 "--retries", "3",
                 "--fragment-retries", "3",
                 "--remote-components", "ejs:github",
-                "-S", "res:2160,vbr,abr",
+                "-S", "res:1440,vbr,abr",
                 "-f", fmt,
                 "--merge-output-format", "mp4",
                 "-o", "work/source.mp4",
@@ -103,7 +104,7 @@ def download_video():
                 run_cmd(cmd)
                 w, h = get_video_resolution("work/source.mp4")
                 print(f"Hasil [{label}]: {w}x{h}")
-                if h >= 1440:
+                if h >= 1080:
                     best_h = h
                     if os.path.exists("work/source_best.mp4"):
                         os.remove("work/source_best.mp4")
@@ -447,7 +448,7 @@ def build_transition_clip(hook_badge, out_trans_mp4):
         "-map", "0:v", "-map", "[outa]",
         "-r", str(fps),
         "-video_track_timescale", "15360",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
         "-t", "0.90",
         out_trans_mp4
@@ -515,7 +516,7 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
         return "0", width, width, height
 
     dnn_net = load_dnn_face_detector()
-    step = 0.35
+    step = 0.45
     samples = []
     last_center = width // 2
     t = start_s
@@ -594,8 +595,8 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
                 pending_x = sx
                 pending_count = 1
 
-            if pending_count >= 3:
-                switch_t = round(rel_t - (step * 2), 2)
+            if pending_count >= 2:
+                switch_t = round(rel_t - step, 2)
                 if switch_t - cur_start >= min_seg_dur:
                     segments.append((cur_start, switch_t, cur_x))
                     cur_start = switch_t
@@ -792,19 +793,22 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, as
         fc = (
             f"{base_chain};"
             f"[1:v]format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={fade_out_st:.2f}:d=0.60:alpha=1[banner];"
-            f"[base][banner]overlay=(W-w)/2:165:enable='between(t,0,{intro_dur:.2f})'[outv]"
+            f"[base][banner]overlay=(W-w)/2:165:enable='between(t,0,{intro_dur:.2f})':eof_action=pass[outv]"
         )
         cmd = [
             "ffmpeg", "-y",
             "-ss", f"{seg_start:.3f}",
-            "-i", source_mp4,
             "-t", f"{seg_dur:.3f}",
-            "-loop", "1", "-t", f"{seg_dur:.3f}", "-i", banner_png,
+            "-i", source_mp4,
+            "-loop", "1",
+            "-t", f"{intro_dur:.3f}",
+            "-i", banner_png,
             "-filter_complex", fc,
             "-map", "[outv]", "-map", "0:a?",
+            "-t", f"{seg_dur:.3f}",
             "-r", "30",
             "-video_track_timescale", "15360",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
             out_mp4
         ]
@@ -812,13 +816,14 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, as
         cmd = [
             "ffmpeg", "-y",
             "-ss", f"{seg_start:.3f}",
-            "-i", source_mp4,
             "-t", f"{seg_dur:.3f}",
+            "-i", source_mp4,
             "-filter_complex", f"{base_chain};[base]copy[outv]",
             "-map", "[outv]", "-map", "0:a?",
+            "-t", f"{seg_dur:.3f}",
             "-r", "30",
             "-video_track_timescale", "15360",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
             out_mp4
         ]
@@ -912,7 +917,7 @@ def render_clips(clips, transcript_data):
                             "-map", "[outv]", "-map", "[outa]",
                             "-r", "30",
                             "-video_track_timescale", "15360",
-                            "-c:v", "libx264", "-preset", "medium", "-crf", "15", "-pix_fmt", "yuv420p",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
                             "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
                             out_mp4
                         ])
