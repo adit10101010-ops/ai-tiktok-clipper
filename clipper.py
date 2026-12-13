@@ -286,17 +286,17 @@ def get_bold_font_path():
 
 def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path):
     """
-    Membuat kartu judul pembuka ala referensi (badge merah di atas + kotak gelap berbingkai emas + teks kapital tegas)
-    untuk ditampilkan pada beberapa detik awal klip.
+    Kartu judul pembuka (badge merah di atas + kotak gelap berbingkai emas + teks kapital tegas)
+    yang tampil konsisten selama 14 detik awal klip tanpa berkedip.
     """
-    W, H = 1080, 420
+    W, H = 1080, 440
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     font_path = get_bold_font_path()
     try:
-        font_badge = ImageFont.truetype(font_path, 22)
-        font_title = ImageFont.truetype(font_path, 42)
+        font_badge = ImageFont.truetype(font_path, 24)
+        font_title = ImageFont.truetype(font_path, 45)
     except Exception:
         font_badge = ImageFont.load_default()
         font_title = ImageFont.load_default()
@@ -305,37 +305,43 @@ def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path
     title_text = (hook_title or "").strip().upper()
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
-    lines = textwrap.wrap(title_text, width=25)[:3] or ["SIMAK PENJELASAN INI"]
-    line_height = 54
-    box_pad_x = 38
-    box_pad_y = 26
+    lines = textwrap.wrap(title_text, width=24)[:3] or ["SIMAK PENJELASAN INI"]
+    line_height = 58
+    box_pad_x = 42
+    box_pad_y = 28
 
     max_w = 0
     for line in lines:
         bbox = draw.textbbox((0, 0), line, font=font_title)
         max_w = max(max_w, bbox[2] - bbox[0])
 
-    card_w = min(W - 110, max(540, max_w + box_pad_x * 2))
+    card_w = min(W - 96, max(580, max_w + box_pad_x * 2))
     card_h = len(lines) * line_height + box_pad_y * 2 + 12
     card_x1 = (W - card_w) // 2
     card_y1 = 56
     card_x2 = card_x1 + card_w
     card_y2 = card_y1 + card_h
 
+    # Bayangan lembut di belakang kartu
+    draw.rounded_rectangle(
+        [card_x1 + 4, card_y1 + 8, card_x2 + 4, card_y2 + 8],
+        radius=24,
+        fill=(0, 0, 0, 140)
+    )
     draw.rounded_rectangle(
         [card_x1, card_y1, card_x2, card_y2],
-        radius=22,
-        fill=(11, 20, 40, 232),
-        outline=(250, 204, 21, 230),
-        width=3
+        radius=24,
+        fill=(11, 20, 40, 238),
+        outline=(250, 204, 21, 240),
+        width=4
     )
 
     b_bbox = draw.textbbox((0, 0), badge_text, font=font_badge)
-    b_w = (b_bbox[2] - b_bbox[0]) + 34
-    b_h = 34
+    b_w = (b_bbox[2] - b_bbox[0]) + 38
+    b_h = 36
     b_x1 = (W - b_w) // 2
     b_y1 = card_y1 - (b_h // 2)
-    draw.rounded_rectangle([b_x1, b_y1, b_x1 + b_w, b_y1 + b_h], radius=10, fill=(220, 38, 38, 255))
+    draw.rounded_rectangle([b_x1, b_y1, b_x1 + b_w, b_y1 + b_h], radius=11, fill=(220, 38, 38, 255))
     b_txt_w = b_bbox[2] - b_bbox[0]
     b_txt_h = b_bbox[3] - b_bbox[1]
     draw.text(
@@ -356,13 +362,37 @@ def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path
         for w, w_width in zip(words, word_widths):
             is_hl = w.lower().strip(".,!?\"'") in hl_set
             color = (250, 204, 21, 255) if is_hl else (255, 255, 255, 255)
-            draw.text((curr_x + 2, curr_y + 2), w, font=font_title, fill=(0, 0, 0, 190))
+            draw.text((curr_x + 2, curr_y + 2), w, font=font_title, fill=(0, 0, 0, 200))
             draw.text((curr_x, curr_y), w, font=font_title, fill=color)
             curr_x += w_width + space_w
         curr_y += line_height
 
     img.save(out_png_path)
     return out_png_path
+
+
+def apply_hook_banner_overlay(input_mp4, banner_png, out_mp4):
+    """Menempelkan judul pembuka secara utuh selama 14 detik pertama video gabungan tanpa putus/berkedip."""
+    total_dur = get_video_duration_sec(input_mp4) or 60.0
+    banner_dur = min(14.0, max(5.0, total_dur * 0.45))
+    fade_out_st = max(1.0, banner_dur - 0.65)
+
+    fc = (
+        f"[1:v]format=rgba,"
+        f"fade=t=in:st=0:d=0.25:alpha=1,"
+        f"fade=t=out:st={fade_out_st:.2f}:d=0.65:alpha=1[banner];"
+        f"[0:v][banner]overlay=(W-w)/2:145:enable='between(t,0,{banner_dur:.2f})':eof_action=pass[outv]"
+    )
+    run_cmd([
+        "ffmpeg", "-y",
+        "-i", input_mp4,
+        "-loop", "1", "-t", f"{banner_dur:.2f}", "-i", banner_png,
+        "-filter_complex", fc,
+        "-map", "[outv]", "-map", "0:a?",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
+        "-c:a", "copy",
+        out_mp4
+    ])
 
 
 def find_custom_logo():
@@ -457,53 +487,50 @@ def build_transition_clip(hook_badge, out_trans_mp4):
     return out_trans_mp4
 
 
-def load_dnn_face_detector():
-    if not hasattr(cv2, "dnn"):
-        return None
-    proto_path = "work/deploy.prototxt"
-    model_path = "work/res10_300x300_ssd_iter_140000.caffemodel"
-    proto_url = "https://raw.githubusercontent.com/opencv/opencv/master/samples/dnn/face_detector/deploy.prototxt"
-    model_url = "https://raw.githubusercontent.com/opencv/opencv_3rdparty/dnn_samples_face_detector_20170830/res10_300x300_ssd_iter_140000.caffemodel"
-
-    try:
-        if not os.path.exists(proto_path):
-            r = requests.get(proto_url, timeout=30)
-            r.raise_for_status()
-            with open(proto_path, "wb") as f:
-                f.write(r.content)
-        if not os.path.exists(model_path):
-            r = requests.get(model_url, timeout=60)
-            r.raise_for_status()
-            with open(model_path, "wb") as f:
-                f.write(r.content)
-        return cv2.dnn.readNetFromCaffe(proto_path, model_path)
-    except Exception as e:
-        print(f"DNN face detector dilewati ({e}), beralih ke pelacak gerak pembicara.")
-        return None
+def load_face_cascades():
+    cascades = []
+    base = getattr(cv2.data, "haarcascades", "")
+    for name in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
+        path = os.path.join(base, name)
+        if os.path.exists(path):
+            clf = cv2.CascadeClassifier(path)
+            if not clf.empty():
+                cascades.append((name, clf))
+    return cascades
 
 
-def detect_faces_dnn(net, frame, width, height):
-    blob = cv2.dnn.blobFromImage(frame, 1.0, (300, 300), (104.0, 177.0, 123.0))
-    net.setInput(blob)
-    detections = net.forward()
+def detect_faces_cascade(cascades, gray, width, height):
     faces = []
-    for i in range(detections.shape[2]):
-        conf = float(detections[0, 0, i, 2])
-        if conf < 0.55:
-            continue
-        box = detections[0, 0, i, 3:7] * np.array([width, height, width, height])
-        x1, y1, x2, y2 = box.astype(int)
-        x1, y1 = max(0, x1), max(0, y1)
-        x2, y2 = min(width, x2), min(height, y2)
-        w, h = x2 - x1, y2 - y1
-        center_y = y1 + h * 0.5
-        if w > width * 0.03 and h > height * 0.06 and (height * 0.06) < center_y < (height * 0.68):
-            faces.append((x1, y1, w, h))
-    return faces
+    min_side = max(48, int(min(width, height) * 0.08))
+    for name, clf in cascades:
+        rects = clf.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(min_side, min_side))
+        for (x, y, w, h) in rects:
+            cy = y + h * 0.5
+            if (height * 0.08) < cy < (height * 0.65):
+                faces.append((int(x), int(y), int(w), int(h)))
+        if "profile" in name:
+            flipped = cv2.flip(gray, 1)
+            rects_f = clf.detectMultiScale(flipped, scaleFactor=1.15, minNeighbors=5, minSize=(min_side, min_side))
+            for (x, y, w, h) in rects_f:
+                real_x = width - (int(x) + int(w))
+                cy = y + h * 0.5
+                if (height * 0.08) < cy < (height * 0.65):
+                    faces.append((real_x, int(y), int(w), int(h)))
+
+    # Gabungkan deteksi wajah yang berdekatan
+    merged = []
+    for (x, y, w, h) in sorted(faces, key=lambda r: r[2] * r[3], reverse=True):
+        cx = x + w // 2
+        if not any(abs(cx - (mx + mw // 2)) < width * 0.12 for (mx, _, mw, _) in merged):
+            merged.append((x, y, w, h))
+    return merged
 
 
-def detect_active_speaker_expression(video_path, start_s, end_s):
-    """Mendeteksi fokus pembicara dengan potongan tegas (hard-cut antar pembicara) agar terasa seperti editan potong/cut sinematik."""
+def detect_speaker_segments(video_path, start_s, end_s):
+    """
+    Mendeteksi fokus pembicara menggunakan deteksi wajah frontal & samping + gerak bibir,
+    lalu menghasilkan daftar segmen potongan (s_t, e_t, center_x) untuk efek cut & smooth zoom-in.
+    """
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -513,9 +540,9 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
 
     if crop_w >= width:
         cap.release()
-        return "0", width, width, height
+        return [(0.0, round(duration + 0.5, 2), width // 2)], width, width, height
 
-    dnn_net = load_dnn_face_detector()
+    cascades = load_face_cascades()
     step = 0.45
     samples = []
     last_center = width // 2
@@ -537,7 +564,7 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
         gray1 = cv2.cvtColor(frame1, cv2.COLOR_BGR2GRAY)
         gray2 = cv2.cvtColor(frame2, cv2.COLOR_BGR2GRAY)
 
-        faces = detect_faces_dnn(dnn_net, frame1, width, height) if dnn_net is not None else []
+        faces = detect_faces_cascade(cascades, gray1, width, height) if cascades else []
 
         if len(faces) == 1:
             x, y, w, h = faces[0]
@@ -556,81 +583,72 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
                     motion = float(np.mean(cv2.absdiff(roi1, roi2)))
                 else:
                     motion = 0.0
-                score = motion * ((w * h) ** 0.25)
+                score = motion * ((w * h) ** 0.30)
                 if score > best_score:
                     best_score = score
                     chosen_center = x + w // 2
             last_center = chosen_center
         else:
-            y_top, y_bot = int(height * 0.10), int(height * 0.62)
+            y_top, y_bot = int(height * 0.12), int(height * 0.58)
             diff_roi = cv2.absdiff(gray1[y_top:y_bot, :], gray2[y_top:y_bot, :])
             col_profile = np.mean(diff_roi, axis=0)
             kernel_w = max(15, crop_w // 2)
             smooth_profile = np.convolve(col_profile, np.ones(kernel_w) / kernel_w, mode="same")
-            if float(np.max(smooth_profile)) > 2.5:
+            if float(np.max(smooth_profile)) > 2.8:
                 last_center = int(np.argmax(smooth_profile))
 
-        crop_x = max(0, min(width - crop_w, last_center - crop_w // 2))
-        samples.append((round(t - start_s, 2), int(crop_x)))
+        clamped_center = max(crop_w // 2, min(width - crop_w // 2, int(last_center)))
+        samples.append((round(t - start_s, 2), clamped_center))
         t += step
 
     cap.release()
 
     if not samples:
-        return f"{(width - crop_w) // 2}", crop_w, width, height
+        return [(0.0, round(duration + 0.5, 2), width // 2)], crop_w, width, height
 
     segments = []
     cur_start = 0.0
-    cur_x = samples[0][1]
-    pending_x = None
+    cur_cx = samples[0][1]
+    pending_cx = None
     pending_count = 0
-    threshold = int(crop_w * 0.18)
-    min_seg_dur = 1.0
+    threshold = int(crop_w * 0.22)
+    min_seg_dur = 1.4
 
-    for rel_t, sx in samples[1:]:
-        if abs(sx - cur_x) > threshold:
-            if pending_x is not None and abs(sx - pending_x) <= threshold:
+    for rel_t, scx in samples[1:]:
+        if abs(scx - cur_cx) > threshold:
+            if pending_cx is not None and abs(scx - pending_cx) <= threshold:
                 pending_count += 1
             else:
-                pending_x = sx
+                pending_cx = scx
                 pending_count = 1
 
             if pending_count >= 2:
                 switch_t = round(rel_t - step, 2)
                 if switch_t - cur_start >= min_seg_dur:
-                    segments.append((cur_start, switch_t, cur_x))
+                    segments.append((cur_start, switch_t, cur_cx))
                     cur_start = switch_t
-                    cur_x = pending_x
-                pending_x = None
+                    cur_cx = pending_cx
+                pending_cx = None
                 pending_count = 0
         else:
-            pending_x = None
+            pending_cx = None
             pending_count = 0
 
-    segments.append((cur_start, round(duration + 0.5, 2), cur_x))
-    if len(segments) > 32:
+    segments.append((cur_start, round(duration + 0.5, 2), cur_cx))
+    if len(segments) > 28:
         merged = []
-        for s_t, e_t, x_v in segments:
-            if merged and (e_t - s_t) < 1.8:
-                prev_s, _, prev_x = merged[-1]
-                merged[-1] = (prev_s, e_t, prev_x)
+        for s_t, e_t, cx_v in segments:
+            if merged and (e_t - s_t) < 2.0:
+                prev_s, _, prev_cx = merged[-1]
+                merged[-1] = (prev_s, e_t, prev_cx)
             else:
-                merged.append((s_t, e_t, x_v))
-        segments = merged[:32]
+                merged.append((s_t, e_t, cx_v))
+        segments = merged[:28]
         if segments:
             segments[-1] = (segments[-1][0], round(duration + 0.5, 2), segments[-1][2])
-    print(f"Pergerakan kamera terdeteksi ({len(segments)} potongan cut fokus pembicara).")
 
-    if len(segments) == 1:
-        x_expr = str(segments[0][2])
-    else:
-        terms = []
-        for idx, (s_t, e_t, x_val) in enumerate(segments):
-            op = "lte" if idx == len(segments) - 1 else "lt"
-            terms.append(f"gte(t,{s_t:.2f})*{op}(t,{e_t:.2f})*{x_val}")
-        x_expr = "+".join(terms)
-
-    return x_expr, crop_w, width, height
+    print(f"Pergerakan kamera terdeteksi ({len(segments)} potongan cut + smooth zoom-in).")
+    return segments, crop_w, width, height
 
 
 def format_ass_time(seconds):
@@ -642,8 +660,8 @@ def format_ass_time(seconds):
 
 def build_ass_subtitle(words, start_s, end_s, ass_path, highlight_words=None):
     """
-    Teks dinamis 1-2 kata per kemunculan dengan posisi (\\pos), ukuran, dan aksen warna yang berpindah-pindah
-    agar terasa lebih hidup seperti editan podcast modern dan tidak monoton di satu titik.
+    Subtitle viral TikTok: huruf kapital besar & tegas (74pt-84pt) di zona baca tengah-bawah,
+    dengan animasi pop-in membal dan aksen warna emas pada kata kunci penting.
     """
     header = """[Script Info]
 ScriptType: v4.00+
@@ -652,8 +670,8 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Poppins ExtraBold,58,&H00FFFFFF,&H00FFFFFF,&H00090D16,&H40000000,-1,0,0,0,100,100,0,0,1,3.2,1.5,5,60,60,80,1
-Style: Accent,Poppins ExtraBold,66,&H001CE6FF,&H001CE6FF,&H00090D16,&H50000000,-1,0,0,0,108,108,0,0,1,3.8,2,5,60,60,80,1
+Style: Sub,Poppins ExtraBold,74,&H00FFFFFF,&H00FFFFFF,&H00080C14,&H80000000,-1,0,0,0,100,100,1,0,1,4.5,2.5,5,55,55,80,1
+Style: Accent,Poppins ExtraBold,84,&H001CE6FF,&H001CE6FF,&H00080C14,&H90000000,-1,0,0,0,104,104,1,0,1,5.2,3.0,5,55,55,80,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -662,15 +680,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
+    # Posisi terpusat di zona baca ideal dengan sedikit variasi ritme agar hidup tapi tetap rapi terbaca
     pos_slots = [
-        (540, 1430),
-        (410, 1340),
-        (670, 1380),
-        (540, 1260),
-        (440, 1480),
-        (640, 1290),
-        (540, 1520),
-        (470, 1210),
+        (540, 1415),
+        (515, 1385),
+        (565, 1405),
+        (540, 1365),
+        (520, 1425),
+        (560, 1390),
     ]
 
     clip_words = [w for w in words if w["end"] >= start_s and w["start"] <= end_s and w["word"].strip()]
@@ -678,14 +695,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     i = 0
     while i < len(clip_words):
         w1 = clip_words[i]
-        t1_clean = w1["word"].strip().lower()
-        s1_clean = t1_clean.strip(".,!?\"'")
+        t1_raw = w1["word"].strip()
+        s1_clean = t1_raw.lower().strip(".,!?\"'")
 
         take_two = False
         if i + 1 < len(clip_words):
             w2 = clip_words[i + 1]
-            t2_clean = w2["word"].strip().lower()
-            s2_clean = t2_clean.strip(".,!?\"'")
+            t2_raw = w2["word"].strip()
+            s2_clean = t2_raw.lower().strip(".,!?\"'")
             gap = max(0.0, w2["start"] - w1["end"])
             if len(s1_clean) <= 6 and len(s2_clean) <= 7 and gap <= 0.35 and (s1_clean not in hl_set or s2_clean not in hl_set):
                 take_two = True
@@ -694,12 +711,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             w2 = clip_words[i + 1]
             w_start = max(0.0, w1["start"] - start_s)
             w_end = min(duration, w2["end"] - start_s)
-            raw_tokens = [(t1_clean, s1_clean), (t2_clean, s2_clean)]
+            raw_tokens = [(t1_raw.upper(), s1_clean), (t2_raw.upper(), s2_clean)]
             i += 2
         else:
             w_start = max(0.0, w1["start"] - start_s)
             w_end = min(duration, w1["end"] - start_s)
-            raw_tokens = [(t1_clean, s1_clean)]
+            raw_tokens = [(t1_raw.upper(), s1_clean)]
             i += 1
 
         if w_end - w_start < 0.28:
@@ -710,22 +727,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             continue
 
         px, py = pos_slots[idx_group % len(pos_slots)]
-        px += ((idx_group * 29) % 41) - 20
-        py += ((idx_group * 19) % 31) - 15
-        px = max(260, min(820, px))
-        py = max(1120, min(1620, py))
-
         has_accent = any(st in hl_set for _, st in raw_tokens)
         parts = []
         for tok, st in raw_tokens:
             if st in hl_set:
-                parts.append(r"{\c&H001CE6FF&\fscx112\fscy112}" + tok + r"{\c&H00FFFFFF&\fscx100\fscy100}")
+                parts.append(r"{\c&H001CE6FF&\fscx110\fscy110}" + tok + r"{\c&H00FFFFFF&\fscx100\fscy100}")
             else:
                 parts.append(tok)
 
         style_name = "Accent" if has_accent else "Sub"
         text = " ".join(parts)
-        tags = r"{\an5\pos(" + f"{px},{py}" + r")\fad(55,45)}"
+        pop_anim = r"\fscx84\fscy84\t(0,65,\fscx112\fscy112)\t(65,145,\fscx100\fscy100)"
+        tags = r"{\an5\pos(" + f"{px},{py}" + r")" + pop_anim + r"\fad(40,35)}"
         events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},{style_name},,0,0,0,,{tags}{text}")
         idx_group += 1
 
@@ -770,69 +783,69 @@ def resolve_teaser_window(clip, start_s, end_s, words):
     return round(t_start, 3), round(t_end, 3)
 
 
-def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, ass_file, banner_png, out_mp4, zoom_punch=False):
-    max_zoom = 1.12 if zoom_punch else 1.07
-    z_factor = max_zoom
-    src_w = max(2, int(round(crop_w / z_factor)) // 2 * 2)
-    src_h = max(2, int(round(height / z_factor)) // 2 * 2)
-    dx = max(0, (crop_w - src_w) // 2)
-    dy = max(0, (height - src_h) // 2)
-    x_zoomed = f"({x_expr})+{dx}" if "+" in x_expr or "*" in x_expr else str(int(x_expr) + dx)
+def build_dynamic_crop_expressions(segments, crop_w, height, zoom_punch=False):
+    """
+    Membangun ekspresi FFmpeg crop dinamis dengan smooth push-in zoom-in pada setiap potongan pembicara
+    agar kamera terus terasa bergerak hidup dan tidak statis.
+    """
+    z_start = 1.08 if zoom_punch else 1.04
+    z_span = 0.09 if zoom_punch else 0.11
 
-    base_chain = (
-        f"[0:v]crop={src_w}:{src_h}:'{x_zoomed}':{dy},"
+    if len(segments) == 1:
+        s_t, e_t, cx = segments[0]
+        seg_len = max(0.5, e_t - s_t)
+        z_expr = f"({z_start:.2f}+{z_span:.2f}*min(1,max(0,(t-{s_t:.2f})/{seg_len:.2f})))"
+        cx_expr = str(cx)
+    else:
+        z_terms = []
+        cx_terms = []
+        for idx, (s_t, e_t, cx) in enumerate(segments):
+            op = "lte" if idx == len(segments) - 1 else "lt"
+            cond = f"gte(t,{s_t:.2f})*{op}(t,{e_t:.2f})"
+            seg_len = max(0.5, e_t - s_t)
+            z_terms.append(f"{cond}*({z_start:.2f}+{z_span:.2f}*min(1,max(0,(t-{s_t:.2f})/{seg_len:.2f})))")
+            cx_terms.append(f"{cond}*{cx}")
+        z_expr = f"max({z_start:.2f},{'+'.join(z_terms)})"
+        cx_expr = "+".join(cx_terms)
+
+    w_expr = f"trunc({crop_w}/({z_expr})/2)*2"
+    h_expr = f"trunc({height}/({z_expr})/2)*2"
+    x_expr = f"max(0,min(iw-ow,({cx_expr})-ow/2))"
+    y_expr = "max(0,min(ih-oh,(ih-oh)*0.35))"
+    return w_expr, h_expr, x_expr, y_expr
+
+
+def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, height, ass_file, out_mp4, zoom_punch=False):
+    w_expr, h_expr, x_expr, y_expr = build_dynamic_crop_expressions(segments, crop_w, height, zoom_punch=zoom_punch)
+
+    vf = (
+        f"crop=w='{w_expr}':h='{h_expr}':x='{x_expr}':y='{y_expr}':eval=frame,"
         f"scale=1080:1920:flags=lanczos,"
         f"setsar=1,"
-        f"unsharp=5:5:0.65:3:3:0.30,"
-        f"ass={ass_file}[base]"
+        f"eq=contrast=1.08:saturation=1.18:brightness=0.01,"
+        f"vignette=angle=PI/5,"
+        f"unsharp=5:5:0.70:3:3:0.35,"
+        f"ass={ass_file}"
     )
 
-    if SHOW_HOOK_BANNER and banner_png and os.path.exists(banner_png):
-        intro_dur = min(6.5, max(2.0, seg_dur * 0.35))
-        fade_out_st = max(0.5, intro_dur - 0.6)
-        fc = (
-            f"{base_chain};"
-            f"[1:v]format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={fade_out_st:.2f}:d=0.60:alpha=1[banner];"
-            f"[base][banner]overlay=(W-w)/2:165:enable='between(t,0,{intro_dur:.2f})':eof_action=pass[outv]"
-        )
-        cmd = [
-            "ffmpeg", "-y",
-            "-ss", f"{seg_start:.3f}",
-            "-t", f"{seg_dur:.3f}",
-            "-i", source_mp4,
-            "-loop", "1",
-            "-t", f"{intro_dur:.3f}",
-            "-i", banner_png,
-            "-filter_complex", fc,
-            "-map", "[outv]", "-map", "0:a?",
-            "-t", f"{seg_dur:.3f}",
-            "-r", "30",
-            "-video_track_timescale", "15360",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-            out_mp4
-        ]
-    else:
-        cmd = [
-            "ffmpeg", "-y",
-            "-ss", f"{seg_start:.3f}",
-            "-t", f"{seg_dur:.3f}",
-            "-i", source_mp4,
-            "-filter_complex", f"{base_chain};[base]copy[outv]",
-            "-map", "[outv]", "-map", "0:a?",
-            "-t", f"{seg_dur:.3f}",
-            "-r", "30",
-            "-video_track_timescale", "15360",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-            out_mp4
-        ]
-
+    cmd = [
+        "ffmpeg", "-y",
+        "-ss", f"{seg_start:.3f}",
+        "-t", f"{seg_dur:.3f}",
+        "-i", source_mp4,
+        "-vf", vf,
+        "-t", f"{seg_dur:.3f}",
+        "-r", "30",
+        "-video_track_timescale", "15360",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+        out_mp4
+    ]
     run_cmd(cmd)
 
 
 def render_clips(clips, transcript_data):
-    print("4. Merender klip vertikal 9:16 Full HD (sorot kamera zoom/cut sinematik + teks dinamis)...")
+    print("4. Merender klip vertikal 9:16 Full HD (dynamic push-in zoom, color pop, teks pop-in & judul 14 detik)...")
     words = transcript_data.get("words", [])
     results_meta = []
 
@@ -845,6 +858,7 @@ def render_clips(clips, transcript_data):
         teaser_mp4 = f"work/teaser_{idx}.mp4"
         trans_mp4 = f"work/trans_{idx}.mp4"
         main_mp4 = f"work/main_{idx}.mp4"
+        merged_mp4 = f"work/merged_{idx}.mp4"
         out_mp4 = f"output/klip_{idx}.mp4"
 
         ass_main = f"work/sub_main_{idx}.ass"
@@ -859,11 +873,11 @@ def render_clips(clips, transcript_data):
                 banner_png
             )
 
-        x_expr_main, crop_w, _, height = detect_active_speaker_expression("work/source.mp4", start_s, end_s)
+        segs_main, crop_w, _, height = detect_speaker_segments("work/source.mp4", start_s, end_s)
         build_ass_subtitle(words, start_s, end_s, ass_main, highlight_words=hl_words)
         render_segment_hd(
             "work/source.mp4", start_s, duration,
-            x_expr_main, crop_w, height, ass_main, banner_png, main_mp4, zoom_punch=False
+            segs_main, crop_w, height, ass_main, main_mp4, zoom_punch=False
         )
 
         actual_dur = get_video_duration_sec(main_mp4) or duration
@@ -875,11 +889,11 @@ def render_clips(clips, transcript_data):
             t_dur = t_end - t_start
             if t_dur >= 2.2:
                 try:
-                    x_expr_t, crop_w_t, _, height_t = detect_active_speaker_expression("work/source.mp4", t_start, t_end)
+                    segs_t, crop_w_t, _, height_t = detect_speaker_segments("work/source.mp4", t_start, t_end)
                     build_ass_subtitle(words, t_start, t_end, ass_teaser, highlight_words=hl_words)
                     render_segment_hd(
                         "work/source.mp4", t_start, t_dur,
-                        x_expr_t, crop_w_t, height_t, ass_teaser, banner_png, teaser_mp4, zoom_punch=True
+                        segs_t, crop_w_t, height_t, ass_teaser, teaser_mp4, zoom_punch=True
                     )
 
                     if ENABLE_TRANSITION:
@@ -894,13 +908,13 @@ def render_clips(clips, transcript_data):
                             "-f", "concat", "-safe", "0",
                             "-i", concat_list,
                             "-c", "copy",
-                            out_mp4
+                            merged_mp4
                         ])
                         for tmp in (teaser_mp4, trans_mp4, main_mp4, concat_list):
                             if os.path.exists(tmp):
                                 os.remove(tmp)
                         attached_teaser = True
-                        print(f"Selesai merender Full HD + Teaser ({t_dur:.1f}s) + Transisi Jeda: {out_mp4}")
+                        print(f"Teaser ({t_dur:.1f}s) + Transisi Jeda digabungkan.")
                     else:
                         xfade_offset = max(0.1, round(t_dur - 0.18, 3))
                         run_cmd([
@@ -919,19 +933,27 @@ def render_clips(clips, transcript_data):
                             "-video_track_timescale", "15360",
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
                             "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-                            out_mp4
+                            merged_mp4
                         ])
                         for tmp in (teaser_mp4, trans_mp4, main_mp4):
                             if os.path.exists(tmp):
                                 os.remove(tmp)
                         attached_teaser = True
-                        print(f"Selesai merender Full HD + Teaser ({t_dur:.1f}s) sambung mulus: {out_mp4}")
+                        print(f"Teaser ({t_dur:.1f}s) disambung mulus.")
                 except Exception as e:
                     print(f"Peringatan transisi/teaser ({e}), memakai video utama HD.")
 
         if not attached_teaser:
-            shutil.move(main_mp4, out_mp4)
-            print(f"Selesai merender Full HD ({actual_dur:.1f} detik): {out_mp4}")
+            shutil.move(main_mp4, merged_mp4)
+
+        if SHOW_HOOK_BANNER and os.path.exists(banner_png):
+            apply_hook_banner_overlay(merged_mp4, banner_png, out_mp4)
+            if os.path.exists(merged_mp4):
+                os.remove(merged_mp4)
+            print(f"Selesai merender Full HD + Judul 14 detik: {out_mp4}")
+        else:
+            shutil.move(merged_mp4, out_mp4)
+            print(f"Selesai merender Full HD: {out_mp4}")
 
         clip["file"] = out_mp4
         results_meta.append(clip)
