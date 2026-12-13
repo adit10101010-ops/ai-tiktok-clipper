@@ -322,7 +322,6 @@ def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path
     card_x2 = card_x1 + card_w
     card_y2 = card_y1 + card_h
 
-    # Bayangan lembut di belakang kartu
     draw.rounded_rectangle(
         [card_x1 + 4, card_y1 + 8, card_x2 + 4, card_y2 + 8],
         radius=24,
@@ -517,7 +516,6 @@ def detect_faces_cascade(cascades, gray, width, height):
                 if (height * 0.08) < cy < (height * 0.65):
                     faces.append((real_x, int(y), int(w), int(h)))
 
-    # Gabungkan deteksi wajah yang berdekatan
     merged = []
     for (x, y, w, h) in sorted(faces, key=lambda r: r[2] * r[3], reverse=True):
         cx = x + w // 2
@@ -680,7 +678,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
-    # Posisi terpusat di zona baca ideal dengan sedikit variasi ritme agar hidup tapi tetap rapi terbaca
     pos_slots = [
         (540, 1415),
         (515, 1385),
@@ -783,10 +780,10 @@ def resolve_teaser_window(clip, start_s, end_s, words):
     return round(t_start, 3), round(t_end, 3)
 
 
-def build_dynamic_crop_expressions(segments, crop_w, height, zoom_punch=False):
+def build_dynamic_crop_and_zoom(segments, crop_w, width, zoom_punch=False):
     """
-    Membangun ekspresi FFmpeg crop dinamis dengan smooth push-in zoom-in pada setiap potongan pembicara
-    agar kamera terus terasa bergerak hidup dan tidak statis.
+    1. x_expr untuk crop 9:16 yang mengunci pembicara (hanya x yang dinamis memakai t).
+    2. z_expr untuk scale dinamis per frame (smooth zoom-in 1.04x -> 1.15x pada setiap potongan).
     """
     z_start = 1.08 if zoom_punch else 1.04
     z_span = 0.09 if zoom_punch else 0.11
@@ -794,33 +791,32 @@ def build_dynamic_crop_expressions(segments, crop_w, height, zoom_punch=False):
     if len(segments) == 1:
         s_t, e_t, cx = segments[0]
         seg_len = max(0.5, e_t - s_t)
+        crop_x = max(0, min(width - crop_w, cx - crop_w // 2))
+        x_expr = str(crop_x)
         z_expr = f"({z_start:.2f}+{z_span:.2f}*min(1,max(0,(t-{s_t:.2f})/{seg_len:.2f})))"
-        cx_expr = str(cx)
     else:
+        x_terms = []
         z_terms = []
-        cx_terms = []
         for idx, (s_t, e_t, cx) in enumerate(segments):
             op = "lte" if idx == len(segments) - 1 else "lt"
             cond = f"gte(t,{s_t:.2f})*{op}(t,{e_t:.2f})"
             seg_len = max(0.5, e_t - s_t)
+            crop_x = max(0, min(width - crop_w, cx - crop_w // 2))
+            x_terms.append(f"{cond}*{crop_x}")
             z_terms.append(f"{cond}*({z_start:.2f}+{z_span:.2f}*min(1,max(0,(t-{s_t:.2f})/{seg_len:.2f})))")
-            cx_terms.append(f"{cond}*{cx}")
+        x_expr = "+".join(x_terms)
         z_expr = f"max({z_start:.2f},{'+'.join(z_terms)})"
-        cx_expr = "+".join(cx_terms)
 
-    w_expr = f"trunc({crop_w}/({z_expr})/2)*2"
-    h_expr = f"trunc({height}/({z_expr})/2)*2"
-    x_expr = f"max(0,min(iw-ow,({cx_expr})-ow/2))"
-    y_expr = "max(0,min(ih-oh,(ih-oh)*0.35))"
-    return w_expr, h_expr, x_expr, y_expr
+    return x_expr, z_expr
 
 
-def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, height, ass_file, out_mp4, zoom_punch=False):
-    w_expr, h_expr, x_expr, y_expr = build_dynamic_crop_expressions(segments, crop_w, height, zoom_punch=zoom_punch)
+def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, height, ass_file, out_mp4, zoom_punch=False):
+    x_expr, z_expr = build_dynamic_crop_and_zoom(segments, crop_w, width, zoom_punch=zoom_punch)
 
     vf = (
-        f"crop=w='{w_expr}':h='{h_expr}':x='{x_expr}':y='{y_expr}':eval=frame,"
-        f"scale=1080:1920:flags=lanczos,"
+        f"crop={crop_w}:{height}:'{x_expr}':0,"
+        f"scale=w='trunc(1080*({z_expr})/2)*2':h=-2:flags=lanczos:eval=frame,"
+        f"crop=1080:1920:(iw-1080)/2:(ih-1920)*0.35,"
         f"setsar=1,"
         f"eq=contrast=1.08:saturation=1.18:brightness=0.01,"
         f"vignette=angle=PI/5,"
@@ -873,11 +869,11 @@ def render_clips(clips, transcript_data):
                 banner_png
             )
 
-        segs_main, crop_w, _, height = detect_speaker_segments("work/source.mp4", start_s, end_s)
+        segs_main, crop_w, width, height = detect_speaker_segments("work/source.mp4", start_s, end_s)
         build_ass_subtitle(words, start_s, end_s, ass_main, highlight_words=hl_words)
         render_segment_hd(
             "work/source.mp4", start_s, duration,
-            segs_main, crop_w, height, ass_main, main_mp4, zoom_punch=False
+            segs_main, crop_w, width, height, ass_main, main_mp4, zoom_punch=False
         )
 
         actual_dur = get_video_duration_sec(main_mp4) or duration
@@ -889,11 +885,11 @@ def render_clips(clips, transcript_data):
             t_dur = t_end - t_start
             if t_dur >= 2.2:
                 try:
-                    segs_t, crop_w_t, _, height_t = detect_speaker_segments("work/source.mp4", t_start, t_end)
+                    segs_t, crop_w_t, width_t, height_t = detect_speaker_segments("work/source.mp4", t_start, t_end)
                     build_ass_subtitle(words, t_start, t_end, ass_teaser, highlight_words=hl_words)
                     render_segment_hd(
                         "work/source.mp4", t_start, t_dur,
-                        segs_t, crop_w_t, height_t, ass_teaser, teaser_mp4, zoom_punch=True
+                        segs_t, crop_w_t, width_t, height_t, ass_teaser, teaser_mp4, zoom_punch=True
                     )
 
                     if ENABLE_TRANSITION:
