@@ -608,7 +608,6 @@ def detect_active_speaker_expression(video_path, start_s, end_s):
 
     segments.append((cur_start, round(duration + 0.5, 2), cur_x))
     if len(segments) > 32:
-        # Keep top 25 longest segments and merge adjacent short ones cleanly
         merged = []
         for s_t, e_t, x_v in segments:
             if merged and (e_t - s_t) < 1.8:
@@ -642,7 +641,7 @@ def format_ass_time(seconds):
 
 def build_ass_subtitle(words, start_s, end_s, ass_path, highlight_words=None):
     """
-    Teks dinamis 1-2 kata per kemunculan dengan posisi (\pos), ukuran, dan aksen warna yang berpindah-pindah
+    Teks dinamis 1-2 kata per kemunculan dengan posisi (\\pos), ukuran, dan aksen warna yang berpindah-pindah
     agar terasa lebih hidup seperti editan podcast modern dan tidak monoton di satu titik.
     """
     header = """[Script Info]
@@ -772,7 +771,6 @@ def resolve_teaser_window(clip, start_s, end_s, words):
 
 def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, ass_file, banner_png, out_mp4, zoom_punch=False):
     max_zoom = 1.12 if zoom_punch else 1.07
-    # Use clean static/stepped zoom crop so 4K Lanczos scaling never triggers filter expression/OOM exit 234 on GitHub runners
     z_factor = max_zoom
     src_w = max(2, int(round(crop_w / z_factor)) // 2 * 2)
     src_h = max(2, int(round(height / z_factor)) // 2 * 2)
@@ -781,36 +779,51 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, as
     x_zoomed = f"({x_expr})+{dx}" if "+" in x_expr or "*" in x_expr else str(int(x_expr) + dx)
 
     base_chain = (
-        f"crop={src_w}:{src_h}:'{x_zoomed}':{dy},"
+        f"[0:v]crop={src_w}:{src_h}:{x_zoomed}:{dy},"
         f"scale=1080:1920:flags=lanczos,"
         f"setsar=1,"
         f"unsharp=5:5:0.65:3:3:0.30,"
-        f"ass={ass_file}"
+        f"ass={ass_file}[base]"
     )
 
     if SHOW_HOOK_BANNER and banner_png and os.path.exists(banner_png):
         intro_dur = min(6.5, max(2.0, seg_dur * 0.35))
         fade_out_st = max(0.5, intro_dur - 0.6)
-        vf = (
-            f"{base_chain}[base];"
-            f"movie={banner_png},format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={fade_out_st:.2f}:d=0.60:alpha=1[banner];"
-            f"[base][banner]overlay=(W-w)/2:215:enable='between(t,0,{intro_dur:.2f})'"
+        fc = (
+            f"{base_chain};"
+            f"[1:v]format=rgba,fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st={fade_out_st:.2f}:d=0.60:alpha=1[banner];"
+            f"[base][banner]overlay=(W-w)/2:165:enable='between(t,0,{intro_dur:.2f})'[outv]"
         )
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", f"{seg_start:.3f}",
+            "-i", source_mp4,
+            "-t", f"{seg_dur:.3f}",
+            "-loop", "1", "-t", f"{seg_dur:.3f}", "-i", banner_png,
+            "-filter_complex", fc,
+            "-map", "[outv]", "-map", "0:a?",
+            "-r", "30",
+            "-video_track_timescale", "15360",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+            out_mp4
+        ]
     else:
-        vf = base_chain
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", f"{seg_start:.3f}",
+            "-i", source_mp4,
+            "-t", f"{seg_dur:.3f}",
+            "-filter_complex", f"{base_chain};[base]copy[outv]",
+            "-map", "[outv]", "-map", "0:a?",
+            "-r", "30",
+            "-video_track_timescale", "15360",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+            out_mp4
+        ]
 
-    run_cmd([
-        "ffmpeg", "-y",
-        "-ss", f"{seg_start:.3f}",
-        "-i", source_mp4,
-        "-t", f"{seg_dur:.3f}",
-        "-vf", vf,
-        "-r", "30",
-        "-video_track_timescale", "15360",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-        out_mp4
-    ])
+    run_cmd(cmd)
 
 
 def render_clips(clips, transcript_data):
