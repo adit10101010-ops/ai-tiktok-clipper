@@ -779,7 +779,7 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, x_expr, crop_w, height, as
     x_zoomed = f"({x_expr})+{dx}" if "+" in x_expr or "*" in x_expr else str(int(x_expr) + dx)
 
     base_chain = (
-        f"[0:v]crop={src_w}:{src_h}:{x_zoomed}:{dy},"
+        f"[0:v]crop={src_w}:{src_h}:'{x_zoomed}':{dy},"
         f"scale=1080:1920:flags=lanczos,"
         f"setsar=1,"
         f"unsharp=5:5:0.65:3:3:0.30,"
