@@ -210,7 +210,7 @@ Aturan ketat:
 3. 'hook_badge': label kategori singkat 2 kata (contoh: "Tamparan Keras", "Fakta Tersembunyi", "Dilema Nyata", "Realita Pahit").
 4. 'hook_title': judul pemicu rasa penasaran 4 sampai 7 kata (singkat, tajam, gaya kalimat natural seperti editor podcast modern; hindari "coba tonton sampai habis").
 5. 'highlight_words': daftar 2 kata kunci paling kuat dari kalimat untuk diberi penekanan warna emas/kuning.
-6. 'caption': caption TikTok yang memancing komentar spesifik (misalnya memilih dua kubu atau menuliskan opini/pengalaman singkat) + 4 sampai 5 hashtag relevan.
+6. 'caption': ringkasan/kesimpulan padat dari isi klip (1 sampai 2 kalimat tegas, informatif, dan langsung ke inti seperti gaya editorial). DILARANG menggunakan kalimat pertanyaan atau ajakan komentar (jangan tanya "menurut kalian gimana?", "tulis di bawah", dll). Tambahkan 4 sampai 5 hashtag relevan di akhir.
 
 Keluarkan HANYA JSON valid dengan struktur:
 {{
@@ -224,7 +224,7 @@ Keluarkan HANYA JSON valid dengan struktur:
       "hook_badge": "Tamparan Keras",
       "hook_title": "temanmu ya pasangan hidupmu sendiri",
       "highlight_words": ["pasangan", "hidupmu"],
-      "caption": "Kalau circle mulai menyempit, menurut kalian mana yang paling bertahan? Tulis pendapat kalian di bawah! #podcastindonesia #relasi #obrolan #fyp",
+      "caption": "Circle pertemanan sering kali menyempit seiring waktu karena prioritas hidup berubah. Pada akhirnya, yang paling bertahan bukan yang paling ramai, melainkan yang tetap sejalan dan hadir di fase sulit. #podcastindonesia #relasi #obrolan #mindset #fyp",
       "reason": "Alasan singkat kenapa segmen ini berpotensi viral"
     }}
   ]
