@@ -64,6 +64,50 @@ def cleanup_source_temp():
             pass
 
 
+def download_via_cobalt(url, out_path):
+    """
+    Jalur cadangan menggunakan Cobalt API publik untuk menembus error 429/403 YouTube di server cloud.
+    """
+    endpoints = [
+        "https://api.cobalt.tools/",
+        "https://cobalt-api.kwiatekmiki.com/",
+    ]
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
+    payload = {
+        "url": url,
+        "videoQuality": "1080",
+        "downloadMode": "auto",
+        "filenameStyle": "basic"
+    }
+    for ep in endpoints:
+        try:
+            print(f"Mencoba jalur cadangan Cobalt API: {ep}...")
+            r = requests.post(ep, headers=headers, json=payload, timeout=30)
+            if not r.ok:
+                continue
+            data = r.json()
+            dl_url = data.get("url")
+            if dl_url and data.get("status") in ("tunnel", "redirect", "stream"):
+                with requests.get(dl_url, stream=True, timeout=180) as vid_r:
+                    vid_r.raise_for_status()
+                    with open(out_path, "wb") as f:
+                        for chunk in vid_r.iter_content(chunk_size=1024 * 1024):
+                            if chunk:
+                                f.write(chunk)
+                if os.path.exists(out_path) and os.path.getsize(out_path) > 100000:
+                    w, h = get_video_resolution(out_path)
+                    if h >= 360:
+                        print(f"Berhasil unduh via Cobalt API: {w}x{h}")
+                        return True
+        except Exception as e:
+            print(f"Cobalt API ({ep}) gagal: {e}")
+    return False
+
+
 def download_video():
     print("1. Mengunduh video sumber kualitas tinggi (hingga 1440p/1080p)...")
     if "drive.google.com" in VIDEO_URL:
@@ -133,9 +177,11 @@ def download_video():
             shutil.move("work/source_best.mp4", "work/source.mp4")
 
         if not os.path.exists("work/source.mp4"):
-            raise RuntimeError(
-                f"Semua jalur unduhan YouTube gagal. Jika video dibatasi usia/login, perbarui secret YOUTUBE_COOKIES di GitHub. Detail: {last_err}"
-            )
+            print("Semua jalur yt-dlp gagal, beralih ke fallback Cobalt API...")
+            if not download_via_cobalt(clean_url, "work/source.mp4"):
+                raise RuntimeError(
+                    f"Semua jalur unduhan YouTube (yt-dlp & Cobalt) gagal. IP server mungkin sedang dibatasi 429/403 oleh YouTube. Detail: {last_err}"
+                )
 
     w, h = get_video_resolution("work/source.mp4")
     print(f"Resolusi final video sumber: {w}x{h}")
