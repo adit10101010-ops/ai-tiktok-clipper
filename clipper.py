@@ -16,6 +16,7 @@ NUM_CLIPS = int(os.environ.get("NUM_CLIPS", "3"))
 CLIP_DURATION = os.environ.get("CLIP_DURATION", "60-90 detik").strip()
 ENABLE_TRANSITION = os.environ.get("ENABLE_TRANSITION", "false").strip().lower() in ("1", "true", "yes", "ya")
 SHOW_HOOK_BANNER = os.environ.get("SHOW_HOOK_BANNER", "true").strip().lower() in ("1", "true", "yes", "ya")
+WATERMARK_TEXT = os.environ.get("WATERMARK_TEXT", "@satukutipan").strip()
 
 os.makedirs("work", exist_ok=True)
 os.makedirs("output", exist_ok=True)
@@ -284,6 +285,71 @@ def get_bold_font_path():
     return "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 
+def find_custom_logo():
+    for path in ["logo.png", "logo.jpg", "logo.jpeg", "logo.webp", "assets/logo.png", "assets/logo.jpg"]:
+        if os.path.exists(path) and os.path.getsize(path) > 500:
+            return path
+    return None
+
+
+def create_watermark_png(out_png_path):
+    """
+    Membuat watermark elegan '@satukutipan' (logo kecil jika ada logo.png + teks)
+    yang masuk bergeser halus setelah kartu judul menghilang.
+    """
+    font_path = get_bold_font_path()
+    try:
+        font_wm = ImageFont.truetype(font_path, 26)
+    except Exception:
+        font_wm = ImageFont.load_default()
+
+    text = WATERMARK_TEXT or "@satukutipan"
+    logo_path = find_custom_logo()
+    logo_img = None
+    if logo_path:
+        try:
+            raw = Image.open(logo_path).convert("RGBA")
+            raw.thumbnail((36, 36), Image.Resampling.LANCZOS)
+            logo_img = raw
+        except Exception:
+            logo_img = None
+
+    dummy = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
+    d_draw = ImageDraw.Draw(dummy)
+    t_bbox = d_draw.textbbox((0, 0), text, font=font_wm)
+    t_w = t_bbox[2] - t_bbox[0]
+    t_h = t_bbox[3] - t_bbox[1]
+
+    pad_x = 18
+    pad_y = 10
+    gap = 10 if logo_img else 0
+    logo_w = logo_img.width if logo_img else 0
+    logo_h = logo_img.height if logo_img else 0
+
+    W = pad_x * 2 + logo_w + gap + t_w
+    H = max(logo_h, t_h) + pad_y * 2
+
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    draw.rounded_rectangle(
+        [0, 0, W - 1, H - 1],
+        radius=H // 2,
+        fill=(11, 20, 40, 185),
+        outline=(250, 204, 21, 180),
+        width=2
+    )
+
+    curr_x = pad_x
+    if logo_img:
+        img.alpha_composite(logo_img, (curr_x, (H - logo_h) // 2))
+        curr_x += logo_w + gap
+
+    draw.text((curr_x, (H - t_h) // 2 - 2), text, font=font_wm, fill=(255, 255, 255, 235))
+    img.save(out_png_path)
+    return out_png_path
+
+
 def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path):
     """
     Kartu judul pembuka (badge merah di atas + kotak gelap berbingkai emas + teks kapital tegas)
@@ -370,35 +436,93 @@ def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path
     return out_png_path
 
 
-def apply_hook_banner_overlay(input_mp4, banner_png, out_mp4):
-    """Menempelkan judul pembuka secara utuh selama 14 detik pertama video gabungan tanpa putus/berkedip."""
+def apply_overlays(input_mp4, banner_png, watermark_png, out_mp4):
+    """
+    1. Kartu judul pembuka tampil selama 14 detik pertama (tengah atas).
+    2. Setelah judul hilang, watermark '@satukutipan' muncul dengan animasi slide-in
+       halus dari sisi kanan ke pojok kanan atas dan bertahan sampai akhir video.
+    """
     total_dur = get_video_duration_sec(input_mp4) or 60.0
-    banner_dur = min(14.0, max(5.0, total_dur * 0.45))
-    fade_out_st = max(1.0, banner_dur - 0.65)
+    use_banner = SHOW_HOOK_BANNER and banner_png and os.path.exists(banner_png)
+    use_wm = watermark_png and os.path.exists(watermark_png)
 
-    fc = (
-        f"[1:v]format=rgba,"
-        f"fade=t=in:st=0:d=0.25:alpha=1,"
-        f"fade=t=out:st={fade_out_st:.2f}:d=0.65:alpha=1[banner];"
-        f"[0:v][banner]overlay=(W-w)/2:145:enable='between(t,0,{banner_dur:.2f})':eof_action=pass[outv]"
-    )
-    run_cmd([
-        "ffmpeg", "-y",
-        "-i", input_mp4,
-        "-loop", "1", "-t", f"{banner_dur:.2f}", "-i", banner_png,
-        "-filter_complex", fc,
-        "-map", "[outv]", "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
-        "-c:a", "copy",
-        out_mp4
-    ])
+    if use_banner and use_wm:
+        banner_dur = min(14.0, max(5.0, total_dur * 0.45))
+        fade_out_st = max(1.0, banner_dur - 0.65)
+        wm_start = max(0.0, banner_dur - 0.25)
+        slide_dur = 0.55
 
+        target_x = "W-w-36"
+        slide_x = (
+            f"if(lt(t,{wm_start + slide_dur:.2f}),"
+            f"W-((W-({target_x}))*pow((t-{wm_start:.2f})/{slide_dur:.2f},0.4)),"
+            f"{target_x})"
+        )
 
-def find_custom_logo():
-    for path in ["logo.png", "logo.jpg", "logo.jpeg", "logo.webp", "assets/logo.png", "assets/logo.jpg"]:
-        if os.path.exists(path) and os.path.getsize(path) > 500:
-            return path
-    return None
+        fc = (
+            f"[1:v]format=rgba,"
+            f"fade=t=in:st=0:d=0.25:alpha=1,"
+            f"fade=t=out:st={fade_out_st:.2f}:d=0.65:alpha=1[banner];"
+            f"[2:v]format=rgba,"
+            f"fade=t=in:st={wm_start:.2f}:d=0.35:alpha=1[wm];"
+            f"[0:v][banner]overlay=(W-w)/2:145:enable='between(t,0,{banner_dur:.2f})':eof_action=pass[tmp];"
+            f"[tmp][wm]overlay=x='{slide_x}':y=72:enable='gte(t,{wm_start:.2f})':shortest=1[outv]"
+        )
+        run_cmd([
+            "ffmpeg", "-y",
+            "-i", input_mp4,
+            "-loop", "1", "-t", f"{banner_dur:.2f}", "-i", banner_png,
+            "-loop", "1", "-i", watermark_png,
+            "-filter_complex", fc,
+            "-map", "[outv]", "-map", "0:a?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            out_mp4
+        ])
+    elif use_banner:
+        banner_dur = min(14.0, max(5.0, total_dur * 0.45))
+        fade_out_st = max(1.0, banner_dur - 0.65)
+        fc = (
+            f"[1:v]format=rgba,"
+            f"fade=t=in:st=0:d=0.25:alpha=1,"
+            f"fade=t=out:st={fade_out_st:.2f}:d=0.65:alpha=1[banner];"
+            f"[0:v][banner]overlay=(W-w)/2:145:enable='between(t,0,{banner_dur:.2f})':eof_action=pass[outv]"
+        )
+        run_cmd([
+            "ffmpeg", "-y",
+            "-i", input_mp4,
+            "-loop", "1", "-t", f"{banner_dur:.2f}", "-i", banner_png,
+            "-filter_complex", fc,
+            "-map", "[outv]", "-map", "0:a?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            out_mp4
+        ])
+    elif use_wm:
+        wm_start = 0.5
+        slide_dur = 0.55
+        target_x = "W-w-36"
+        slide_x = (
+            f"if(lt(t,{wm_start + slide_dur:.2f}),"
+            f"W-((W-({target_x}))*pow((t-{wm_start:.2f})/{slide_dur:.2f},0.4)),"
+            f"{target_x})"
+        )
+        fc = (
+            f"[1:v]format=rgba,fade=t=in:st={wm_start:.2f}:d=0.35:alpha=1[wm];"
+            f"[0:v][wm]overlay=x='{slide_x}':y=72:enable='gte(t,{wm_start:.2f})':shortest=1[outv]"
+        )
+        run_cmd([
+            "ffmpeg", "-y",
+            "-i", input_mp4,
+            "-loop", "1", "-i", watermark_png,
+            "-filter_complex", fc,
+            "-map", "[outv]", "-map", "0:a?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p",
+            "-c:a", "copy",
+            out_mp4
+        ])
+    else:
+        shutil.move(input_mp4, out_mp4)
 
 
 def build_transition_clip(hook_badge, out_trans_mp4):
@@ -525,10 +649,6 @@ def detect_faces_cascade(cascades, gray, width, height):
 
 
 def detect_speaker_segments(video_path, start_s, end_s):
-    """
-    Mendeteksi fokus pembicara menggunakan deteksi wajah frontal & samping + gerak bibir,
-    lalu menghasilkan daftar segmen potongan (s_t, e_t, center_x) untuk efek cut & smooth zoom-in.
-    """
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -657,10 +777,6 @@ def format_ass_time(seconds):
 
 
 def build_ass_subtitle(words, start_s, end_s, ass_path, highlight_words=None):
-    """
-    Subtitle viral TikTok: huruf kapital besar & tegas (74pt-84pt) di zona baca tengah-bawah,
-    dengan animasi pop-in membal dan aksen warna emas pada kata kunci penting.
-    """
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -781,10 +897,6 @@ def resolve_teaser_window(clip, start_s, end_s, words):
 
 
 def build_dynamic_crop_and_zoom(segments, crop_w, width, zoom_punch=False):
-    """
-    1. x_expr untuk crop 9:16 yang mengunci pembicara (hanya x yang dinamis memakai t).
-    2. z_expr untuk scale dinamis per frame (smooth zoom-in 1.04x -> 1.15x pada setiap potongan).
-    """
     z_start = 1.08 if zoom_punch else 1.04
     z_span = 0.09 if zoom_punch else 0.11
 
@@ -841,9 +953,12 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, h
 
 
 def render_clips(clips, transcript_data):
-    print("4. Merender klip vertikal 9:16 Full HD (dynamic push-in zoom, color pop, teks pop-in & judul 14 detik)...")
+    print("4. Merender klip vertikal 9:16 Full HD (dynamic push-in zoom, color pop, teks pop-in, judul 14 detik & slide-in watermark)...")
     words = transcript_data.get("words", [])
     results_meta = []
+
+    watermark_png = "work/watermark_satukutipan.png"
+    create_watermark_png(watermark_png)
 
     for idx, clip in enumerate(clips, start=1):
         start_s = float(clip["start"])
@@ -942,14 +1057,10 @@ def render_clips(clips, transcript_data):
         if not attached_teaser:
             shutil.move(main_mp4, merged_mp4)
 
-        if SHOW_HOOK_BANNER and os.path.exists(banner_png):
-            apply_hook_banner_overlay(merged_mp4, banner_png, out_mp4)
-            if os.path.exists(merged_mp4):
-                os.remove(merged_mp4)
-            print(f"Selesai merender Full HD + Judul 14 detik: {out_mp4}")
-        else:
-            shutil.move(merged_mp4, out_mp4)
-            print(f"Selesai merender Full HD: {out_mp4}")
+        apply_overlays(merged_mp4, banner_png if SHOW_HOOK_BANNER else None, watermark_png, out_mp4)
+        if os.path.exists(merged_mp4):
+            os.remove(merged_mp4)
+        print(f"Selesai merender Full HD + Judul 14 detik + Slide-in Watermark {WATERMARK_TEXT}: {out_mp4}")
 
         clip["file"] = out_mp4
         results_meta.append(clip)
