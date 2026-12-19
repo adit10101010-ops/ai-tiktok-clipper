@@ -773,7 +773,7 @@ def detect_speaker_segments(video_path, start_s, end_s):
         if segments:
             segments[-1] = (segments[-1][0], round(duration + 0.5, 2), segments[-1][2])
 
-    print(f"Pergerakan kamera terdeteksi ({len(segments)} potongan cut + smooth zoom-in).")
+    print(f"Pergerakan kamera terdeteksi ({len(segments)} potongan cut + snap zoom).")
     return segments, crop_w, width, height
 
 
@@ -788,7 +788,7 @@ def build_ass_subtitle(words, start_s, end_s, ass_path, highlight_words=None):
     """
     Gaya video laki-laki: lowercase bold bersih, putih untuk kata biasa,
     dan merah menyala dengan efek glow lembut untuk kata penekanan (highlight).
-    Posisi acak di sekitar kepala/bahu subjek agar cocok dengan efek teks di belakang objek.
+    Posisi aman di area dada/bawah dagu agar tidak pernah menutupi wajah pembicara.
     """
     header = """[Script Info]
 ScriptType: v4.00+
@@ -807,14 +807,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
+    # Posisi aman: area dada/bawah dagu & atas bahu (bebas dari wajah pembicara)
     pos_slots = [
-        (540, 740),
-        (430, 860),
-        (650, 820),
-        (540, 960),
-        (450, 700),
-        (630, 920),
-        (540, 1180),
+        (540, 1290),
+        (380, 1340),
+        (700, 1340),
+        (540, 1395),
+        (400, 1455),
+        (680, 1455),
+        (540, 1485),
     ]
 
     clip_words = [w for w in words if w["end"] >= start_s and w["start"] <= end_s and w["word"].strip()]
@@ -910,27 +911,35 @@ def resolve_teaser_window(clip, start_s, end_s, words):
 
 
 def build_dynamic_crop_and_zoom(segments, crop_w, width, zoom_punch=False):
-    z_start = 1.08 if zoom_punch else 1.04
-    z_span = 0.09 if zoom_punch else 0.11
+    """
+    Teknik kamera snap zoom: langsung zoom cepat (0.18 detik) di awal potongan
+    lalu diam/stay di posisi zoom tersebut hingga ganti pembicara.
+    """
+    z_base = 1.00
+    z_target = 1.18 if zoom_punch else 1.14
+    snap_dur = 0.18
 
     if len(segments) == 1:
         s_t, e_t, cx = segments[0]
-        seg_len = max(0.5, e_t - s_t)
         crop_x = max(0, min(width - crop_w, cx - crop_w // 2))
         x_expr = str(crop_x)
-        z_expr = f"({z_start:.2f}+{z_span:.2f}*min(1,max(0,(t-{s_t:.2f})/{seg_len:.2f})))"
+        z_expr = f"({z_base:.2f}+{z_target - z_base:.2f}*min(1,max(0,(t-{s_t:.2f})/{snap_dur:.2f})))"
     else:
         x_terms = []
         z_terms = []
         for idx, (s_t, e_t, cx) in enumerate(segments):
             op = "lte" if idx == len(segments) - 1 else "lt"
             cond = f"gte(t,{s_t:.2f})*{op}(t,{e_t:.2f})"
-            seg_len = max(0.5, e_t - s_t)
             crop_x = max(0, min(width - crop_w, cx - crop_w // 2))
             x_terms.append(f"{cond}*{crop_x}")
-            z_terms.append(f"{cond}*({z_start:.2f}+{z_span:.2f}*min(1,max(0,(t-{s_t:.2f})/{seg_len:.2f})))")
+
+            seg_z_start = z_base if idx % 2 == 0 else z_target - 0.04
+            seg_z_end = z_target if idx % 2 == 0 else z_target + 0.04
+            z_terms.append(
+                f"{cond}*({seg_z_start:.2f}+{seg_z_end - seg_z_start:.2f}*min(1,max(0,(t-{s_t:.2f})/{snap_dur:.2f})))"
+            )
         x_expr = "+".join(x_terms)
-        z_expr = f"max({z_start:.2f},{'+'.join(z_terms)})"
+        z_expr = f"max({z_base:.2f},{'+'.join(z_terms)})"
 
     return x_expr, z_expr
 
@@ -959,7 +968,6 @@ def generate_person_mask_video(bg_mp4, mask_mp4):
             rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
             result = seg.process(rgb)
             mask = (result.segmentation_mask > 0.55).astype(np.uint8) * 255
-            # Haluskan tepi masker agar potongan subjek tidak bergerigi
             mask = cv2.GaussianBlur(mask, (7, 7), 0)
             mask_bgr = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
             writer.write(mask_bgr)
@@ -972,7 +980,6 @@ def generate_person_mask_video(bg_mp4, mask_mp4):
 def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, height, ass_file, out_mp4, zoom_punch=False):
     x_expr, z_expr = build_dynamic_crop_and_zoom(segments, crop_w, width, zoom_punch=zoom_punch)
 
-    # Framing ala video perempuan: sedikit off-center (rule of thirds) + warna moody
     vf_base = (
         f"crop={crop_w}:{height}:'{x_expr}':0,"
         f"scale=w='trunc(1080*({z_expr})/2)*2':h=-2:flags=lanczos:eval=frame,"
@@ -989,7 +996,6 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, h
         mask_mp4 = out_mp4.replace(".mp4", "_mask.mp4")
 
         try:
-            # 1) Render base video tanpa teks (kamera moody + push-in)
             run_cmd([
                 "ffmpeg", "-y",
                 "-ss", f"{seg_start:.3f}",
@@ -1004,7 +1010,6 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, h
                 bg_mp4
             ])
 
-            # 2) Render base video + teks (lapisan tengah)
             run_cmd([
                 "ffmpeg", "-y",
                 "-i", bg_mp4,
@@ -1014,11 +1019,9 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, h
                 bg_txt_mp4
             ])
 
-            # 3) Buat masker subjek menggunakan MediaPipe
             print("   -> Memproses masker subjek untuk efek teks di belakang objek...")
             ok_mask = generate_person_mask_video(bg_mp4, mask_mp4)
             if ok_mask:
-                # 4) Gabungkan 3 lapis: bg_txt + (bg dengan masker subjek di atasnya)
                 fc = (
                     f"[2:v]scale=1080:1920,format=gray[m];"
                     f"[1:v][m]alphamerge[fg];"
@@ -1051,7 +1054,6 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, h
                 if os.path.exists(tmp):
                     os.remove(tmp)
 
-    # Fallback standar bila mediapipe tidak tersedia / gagal
     run_cmd([
         "ffmpeg", "-y",
         "-ss", f"{seg_start:.3f}",
@@ -1068,7 +1070,7 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, h
 
 
 def render_clips(clips, transcript_data):
-    print("4. Merender klip 9:16 Full HD (kamera moody, teks lowercase red-glow di belakang objek, judul 14s & watermark)...")
+    print("4. Merender klip 9:16 Full HD (kamera moody snap-zoom, teks bawah dagu red-glow, judul 14s & watermark)...")
     words = transcript_data.get("words", [])
     results_meta = []
 
