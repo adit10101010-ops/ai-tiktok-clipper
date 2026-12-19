@@ -25,6 +25,8 @@ ENABLE_TRANSITION = os.environ.get("ENABLE_TRANSITION", "false").strip().lower()
 SHOW_HOOK_BANNER = os.environ.get("SHOW_HOOK_BANNER", "true").strip().lower() in ("1", "true", "yes", "ya")
 WATERMARK_TEXT = os.environ.get("WATERMARK_TEXT", "@satukutipan").strip()
 ENABLE_TEXT_BEHIND_SUBJECT = os.environ.get("ENABLE_TEXT_BEHIND_SUBJECT", "true").strip().lower() in ("1", "true", "yes", "ya")
+ENABLE_BGM = os.environ.get("ENABLE_BGM", "true").strip().lower() in ("1", "true", "yes", "ya")
+BGM_VOLUME = float(os.environ.get("BGM_VOLUME", "0.12"))
 
 os.makedirs("work", exist_ok=True)
 os.makedirs("output", exist_ok=True)
@@ -203,23 +205,28 @@ def get_candidate_gemini_models():
 
 
 def curate_viral_clips(transcript_data):
-    print(f"3. Menganalisis momen paling viral + cuplikan pembuka (target {CLIP_DURATION}) dengan Gemini AI...")
+    print(f"3. Menganalisis momen politik/isu sosial paling viral + cuplikan pembuka (target {CLIP_DURATION}) dengan Gemini AI...")
     segments = transcript_data.get("segments", [])
     compact_transcript = "\n".join(
         [f"[{s['start']:.1f}s - {s['end']:.1f}s] {s['text'].strip()}" for s in segments]
     )
 
     prompt = f"""
-Kamu adalah creative director & editor viral TikTok Indonesia (niche podcast, relasi, pertemanan, keluarga, mindset, bisnis).
-Analisis transkrip video berikut dan pilih {NUM_CLIPS} potongan paling berpotensi FYP (kontroversial, tamparan realitas, fakta mengejutkan, atau perdebatan tajam).
+Kamu adalah editor & kurator media independen viral di TikTok Indonesia (niche politik, isu sosial, kebijakan publik, ekonomi rakyat, hukum, dan kritik tajam dari podcast).
+Analisis transkrip video berikut dan pilih {NUM_CLIPS} potongan paling berpotensi FYP dan memicu diskusi sehat.
+
+Kriteria utama segmen yang dipilih:
+- Pernyataan kritis yang menyuarakan keresahan umum (ekonomi, pajak, gaji, pendidikan, birokrasi, keadilan sosial).
+- Fakta mengejutkan, data menarik, atau membongkar sudut pandang baru yang jarang disadari publik.
+- Kutipan tajam dan lugas (punchline) yang berpotensi dikutip ulang atau dibagikan, bukan sekadar teriak-teriak emosional atau menyerang personal tanpa substansi.
 
 Aturan ketat:
 1. Durasi tiap klip utama wajib berada di kisaran {CLIP_DURATION}, dimulai tepat pada kalimat pembuka yang kuat dan ditutup tuntas pada akhir argumen/pembahasan.
 2. 'teaser_start' & 'teaser_end': wajib pilih 1 cuplikan highlight pembuka (cold open) berdurasi 3.5 sampai 5 detik berisi kalimat klimaks/punchline paling menohok yang diambil dari BAGIAN TENGAH ATAU AKHIR klip tersebut (minimal 8 detik setelah 'start' dan minimal 1 detik sebelum 'end'). Cuplikan ini akan diputar di paling awal sebelum klip lengkap dimulai.
-3. 'hook_badge': label kategori singkat 2 kata (contoh: "Tamparan Keras", "Fakta Tersembunyi", "Dilema Nyata", "Realita Pahit").
-4. 'hook_title': judul pemicu rasa penasaran 4 sampai 7 kata (singkat, tajam, gaya kalimat natural seperti editor podcast modern; hindari "coba tonton sampai habis").
-5. 'highlight_words': daftar 2 sampai 4 kata kunci paling kuat dari kalimat untuk diberi penekanan warna merah menyala.
-6. 'caption': ringkasan/kesimpulan padat dari isi klip (1 sampai 2 kalimat tegas, informatif, dan langsung ke inti seperti gaya editorial). DILARANG menggunakan kalimat pertanyaan atau ajakan komentar (jangan tanya "menurut kalian gimana?", "tulis di bawah", dll). Tambahkan 4 sampai 5 hashtag relevan di akhir.
+3. 'hook_badge': label kategori singkat 2 kata yang tegas dan editorial (contoh: "Fakta Tajam", "Kritik Publik", "Isu Terkini", "Realita Pahit", "Sudut Pandang").
+4. 'hook_title': judul pemicu rasa penasaran 4 sampai 7 kata (singkat, tajam, gaya judul berita/editorial modern; hindari kalimat clickbait murahan seperti "coba tonton sampai habis").
+5. 'highlight_words': daftar 2 sampai 4 kata kunci paling kuat dari kalimat untuk diberi penekanan warna merah menyala (contoh: "rakyat", "korupsi", "pajak", "keadilan").
+6. 'caption': ringkasan/kesimpulan padat dan netral dari inti pernyataan dalam klip (1 sampai 2 kalimat tegas, informatif, gaya jurnalistik/editorial). DILARANG menggunakan kalimat pertanyaan atau ajakan komentar (jangan tanya "menurut kalian gimana?", "tulis di bawah", dll). Tambahkan 4 sampai 5 hashtag relevan di akhir dengan menyertakan #satukutipan.
 
 Keluarkan HANYA JSON valid dengan struktur:
 {{
@@ -230,11 +237,11 @@ Keluarkan HANYA JSON valid dengan struktur:
       "teaser_start": 178.2,
       "teaser_end": 182.6,
       "viral_score": 94,
-      "hook_badge": "Tamparan Keras",
-      "hook_title": "temanmu ya pasangan hidupmu sendiri",
-      "highlight_words": ["pasangan", "hidupmu"],
-      "caption": "Circle pertemanan sering kali menyempit seiring waktu karena prioritas hidup berubah. Pada akhirnya, yang paling bertahan bukan yang paling ramai, melainkan yang tetap sejalan dan hadir di fase sulit. #podcastindonesia #relasi #obrolan #mindset #fyp",
-      "reason": "Alasan singkat kenapa segmen ini berpotensi viral"
+      "hook_badge": "Kritik Publik",
+      "hook_title": "masalahnya bukan kurang aturan tapi penegakan",
+      "highlight_words": ["aturan", "penegakan"],
+      "caption": "Banyak kebijakan terdengar ideal di atas kertas, namun sering kehilangan dampak di lapangan karena lemahnya pengawasan dan konsistensi eksekusi. #satukutipan #podcastindonesia #politik #isuterkini #kebijakanpublik",
+      "reason": "Alasan singkat kenapa segmen ini berpotensi viral dan relevan secara publik"
     }}
   ]
 }}
@@ -375,7 +382,7 @@ def create_hook_banner_png(hook_title, hook_badge, highlight_words, out_png_path
         font_badge = ImageFont.load_default()
         font_title = ImageFont.load_default()
 
-    badge_text = (hook_badge or "MINDSET MAHAL").strip().upper()
+    badge_text = (hook_badge or "KRITIK PUBLIK").strip().upper()
     title_text = (hook_title or "").strip().upper()
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
@@ -531,6 +538,64 @@ def apply_overlays(input_mp4, banner_png, watermark_png, out_mp4):
         ])
     else:
         shutil.move(input_mp4, out_mp4)
+
+
+def generate_ambient_backsound(duration_sec, out_mp3_path):
+    """
+    Membuat backsound dark ambient drone halus secara otomatis menggunakan FFmpeg
+    (100% bebas hak cipta, stabil tanpa unduhan, dan cocok dengan nuansa moody @satukutipan).
+    """
+    dur = max(10.0, float(duration_sec))
+    afc = (
+        f"sine=frequency=55:duration={dur:.2f}[a1];"
+        f"sine=frequency=82.4:duration={dur:.2f}[a2];"
+        f"anoisesrc=d={dur:.2f}:c=pink:a=0.08,lowpass=f=220[n];"
+        f"[a1]volume=0.25[s1];"
+        f"[a2]volume=0.18[s2];"
+        f"[s1][s2][n]amix=inputs=3:duration=first,lowpass=f=320[outa]"
+    )
+    run_cmd([
+        "ffmpeg", "-y",
+        "-filter_complex", afc,
+        "-map", "[outa]",
+        "-c:a", "libmp3lame", "-b:a", "128k",
+        out_mp3_path
+    ])
+    return out_mp3_path
+
+
+def apply_backsound(input_mp4, out_mp4):
+    """
+    Mencampur backsound dark ambient otomatis ke video dengan volume tipis (default 12%),
+    lengkap dengan fade-in dan fade-out halus agar suara pembicara tetap dominan & jelas.
+    """
+    if not ENABLE_BGM:
+        shutil.move(input_mp4, out_mp4)
+        return
+
+    dur = get_video_duration_sec(input_mp4) or 60.0
+    bgm_path = "work/ambient_drone.mp3"
+    print("   -> Membuat & mencampur backsound dark ambient otomatis (FFmpeg)...")
+    generate_ambient_backsound(dur, bgm_path)
+
+    fade_out_st = max(0.5, dur - 2.0)
+    fc = (
+        f"[1:a]volume={BGM_VOLUME:.2f},"
+        f"afade=t=in:st=0:d=1.2,"
+        f"afade=t=out:st={fade_out_st:.2f}:d=2.0[bgm];"
+        f"[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[outa]"
+    )
+    run_cmd([
+        "ffmpeg", "-y",
+        "-i", input_mp4,
+        "-stream_loop", "-1", "-i", bgm_path,
+        "-filter_complex", fc,
+        "-map", "0:v", "-map", "[outa]",
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+        "-shortest",
+        out_mp4
+    ])
 
 
 def build_transition_clip(hook_badge, out_trans_mp4):
@@ -807,7 +872,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events = []
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
-    # Posisi aman: area dada/bawah dagu & atas bahu (bebas dari wajah pembicara)
     pos_slots = [
         (540, 1290),
         (380, 1340),
@@ -1070,7 +1134,7 @@ def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, h
 
 
 def render_clips(clips, transcript_data):
-    print("4. Merender klip 9:16 Full HD (kamera moody snap-zoom, teks bawah dagu red-glow, judul 14s & watermark)...")
+    print("4. Merender klip 9:16 Full HD (kamera moody snap-zoom, teks bawah dagu red-glow, judul 14s, watermark & BGM)...")
     words = transcript_data.get("words", [])
     results_meta = []
 
@@ -1087,6 +1151,7 @@ def render_clips(clips, transcript_data):
         trans_mp4 = f"work/trans_{idx}.mp4"
         main_mp4 = f"work/main_{idx}.mp4"
         merged_mp4 = f"work/merged_{idx}.mp4"
+        overlay_mp4 = f"work/overlay_{idx}.mp4"
         out_mp4 = f"output/klip_{idx}.mp4"
 
         ass_main = f"work/sub_main_{idx}.ass"
@@ -1096,7 +1161,7 @@ def render_clips(clips, transcript_data):
         if SHOW_HOOK_BANNER:
             create_hook_banner_png(
                 clip.get("hook_title", ""),
-                clip.get("hook_badge", "Podcast Highlight"),
+                clip.get("hook_badge", "Kritik Publik"),
                 hl_words,
                 banner_png
             )
@@ -1125,7 +1190,7 @@ def render_clips(clips, transcript_data):
                     )
 
                     if ENABLE_TRANSITION:
-                        build_transition_clip(clip.get("hook_badge", "Podcast Highlight"), trans_mp4)
+                        build_transition_clip(clip.get("hook_badge", "Kritik Publik"), trans_mp4)
                         concat_list = f"work/concat_{idx}.txt"
                         with open(concat_list, "w", encoding="utf-8") as cf:
                             cf.write(f"file '{os.path.abspath(teaser_mp4)}'\n")
@@ -1174,10 +1239,15 @@ def render_clips(clips, transcript_data):
         if not attached_teaser:
             shutil.move(main_mp4, merged_mp4)
 
-        apply_overlays(merged_mp4, banner_png if SHOW_HOOK_BANNER else None, watermark_png, out_mp4)
+        apply_overlays(merged_mp4, banner_png if SHOW_HOOK_BANNER else None, watermark_png, overlay_mp4)
         if os.path.exists(merged_mp4):
             os.remove(merged_mp4)
-        print(f"Selesai merender Full HD: {out_mp4}")
+
+        apply_backsound(overlay_mp4, out_mp4)
+        if os.path.exists(overlay_mp4):
+            os.remove(overlay_mp4)
+
+        print(f"Selesai merender Full HD + BGM Ambient: {out_mp4}")
 
         clip["file"] = out_mp4
         results_meta.append(clip)
