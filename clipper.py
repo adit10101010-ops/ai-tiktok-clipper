@@ -9,6 +9,13 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+try:
+    import mediapipe as mp
+    HAS_MEDIAPIPE = True
+except ImportError:
+    mp = None
+    HAS_MEDIAPIPE = False
+
 GROQ_API_KEY = os.environ["GROQ_API_KEY"]
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 VIDEO_URL = os.environ["VIDEO_URL"].strip()
@@ -17,6 +24,7 @@ CLIP_DURATION = os.environ.get("CLIP_DURATION", "60-90 detik").strip()
 ENABLE_TRANSITION = os.environ.get("ENABLE_TRANSITION", "false").strip().lower() in ("1", "true", "yes", "ya")
 SHOW_HOOK_BANNER = os.environ.get("SHOW_HOOK_BANNER", "true").strip().lower() in ("1", "true", "yes", "ya")
 WATERMARK_TEXT = os.environ.get("WATERMARK_TEXT", "@satukutipan").strip()
+ENABLE_TEXT_BEHIND_SUBJECT = os.environ.get("ENABLE_TEXT_BEHIND_SUBJECT", "true").strip().lower() in ("1", "true", "yes", "ya")
 
 os.makedirs("work", exist_ok=True)
 os.makedirs("output", exist_ok=True)
@@ -55,7 +63,7 @@ def cleanup_source_temp():
 
 
 def download_video():
-    print("1. Mengunduh video sumber kualitas tinggi (hingga 1440p/1080p agar crop 9:16 tetap tajam & unduhan cepat)...")
+    print("1. Mengunduh video sumber kualitas tinggi (hingga 1440p/1080p)...")
     if "drive.google.com" in VIDEO_URL:
         run_cmd(["gdown", "--fuzzy", VIDEO_URL, "-O", "work/source.mp4"])
     else:
@@ -210,7 +218,7 @@ Aturan ketat:
 2. 'teaser_start' & 'teaser_end': wajib pilih 1 cuplikan highlight pembuka (cold open) berdurasi 3.5 sampai 5 detik berisi kalimat klimaks/punchline paling menohok yang diambil dari BAGIAN TENGAH ATAU AKHIR klip tersebut (minimal 8 detik setelah 'start' dan minimal 1 detik sebelum 'end'). Cuplikan ini akan diputar di paling awal sebelum klip lengkap dimulai.
 3. 'hook_badge': label kategori singkat 2 kata (contoh: "Tamparan Keras", "Fakta Tersembunyi", "Dilema Nyata", "Realita Pahit").
 4. 'hook_title': judul pemicu rasa penasaran 4 sampai 7 kata (singkat, tajam, gaya kalimat natural seperti editor podcast modern; hindari "coba tonton sampai habis").
-5. 'highlight_words': daftar 2 kata kunci paling kuat dari kalimat untuk diberi penekanan warna emas/kuning.
+5. 'highlight_words': daftar 2 sampai 4 kata kunci paling kuat dari kalimat untuk diberi penekanan warna merah menyala.
 6. 'caption': ringkasan/kesimpulan padat dari isi klip (1 sampai 2 kalimat tegas, informatif, dan langsung ke inti seperti gaya editorial). DILARANG menggunakan kalimat pertanyaan atau ajakan komentar (jangan tanya "menurut kalian gimana?", "tulis di bawah", dll). Tambahkan 4 sampai 5 hashtag relevan di akhir.
 
 Keluarkan HANYA JSON valid dengan struktur:
@@ -777,6 +785,11 @@ def format_ass_time(seconds):
 
 
 def build_ass_subtitle(words, start_s, end_s, ass_path, highlight_words=None):
+    """
+    Gaya video laki-laki: lowercase bold bersih, putih untuk kata biasa,
+    dan merah menyala dengan efek glow lembut untuk kata penekanan (highlight).
+    Posisi acak di sekitar kepala/bahu subjek agar cocok dengan efek teks di belakang objek.
+    """
     header = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -784,8 +797,8 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Poppins ExtraBold,74,&H00FFFFFF,&H00FFFFFF,&H00080C14,&H80000000,-1,0,0,0,100,100,1,0,1,4.5,2.5,5,55,55,80,1
-Style: Accent,Poppins ExtraBold,84,&H001CE6FF,&H001CE6FF,&H00080C14,&H90000000,-1,0,0,0,104,104,1,0,1,5.2,3.0,5,55,55,80,1
+Style: Sub,Poppins ExtraBold,78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,0.5,2.5,5,55,55,80,1
+Style: RedGlow,Poppins ExtraBold,86,&H002626FF,&H002626FF,&H001C1CE6,&H00000000,-1,0,0,0,104,104,0,0,1,4.0,0,5,55,55,80,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -795,12 +808,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     hl_set = {w.lower().strip(".,!?\"'") for w in (highlight_words or [])}
 
     pos_slots = [
-        (540, 1415),
-        (515, 1385),
-        (565, 1405),
-        (540, 1365),
-        (520, 1425),
-        (560, 1390),
+        (540, 740),
+        (430, 860),
+        (650, 820),
+        (540, 960),
+        (450, 700),
+        (630, 920),
+        (540, 1180),
     ]
 
     clip_words = [w for w in words if w["end"] >= start_s and w["start"] <= end_s and w["word"].strip()]
@@ -808,28 +822,28 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     i = 0
     while i < len(clip_words):
         w1 = clip_words[i]
-        t1_raw = w1["word"].strip()
-        s1_clean = t1_raw.lower().strip(".,!?\"'")
+        t1_clean = w1["word"].strip().lower()
+        s1_clean = t1_clean.strip(".,!?\"'")
 
         take_two = False
         if i + 1 < len(clip_words):
             w2 = clip_words[i + 1]
-            t2_raw = w2["word"].strip()
-            s2_clean = t2_raw.lower().strip(".,!?\"'")
+            t2_clean = w2["word"].strip().lower()
+            s2_clean = t2_clean.strip(".,!?\"'")
             gap = max(0.0, w2["start"] - w1["end"])
-            if len(s1_clean) <= 6 and len(s2_clean) <= 7 and gap <= 0.35 and (s1_clean not in hl_set or s2_clean not in hl_set):
+            if len(s1_clean) <= 7 and len(s2_clean) <= 8 and gap <= 0.35:
                 take_two = True
 
         if take_two:
             w2 = clip_words[i + 1]
             w_start = max(0.0, w1["start"] - start_s)
             w_end = min(duration, w2["end"] - start_s)
-            raw_tokens = [(t1_raw.upper(), s1_clean), (t2_raw.upper(), s2_clean)]
+            raw_tokens = [(t1_clean, s1_clean), (t2_clean, s2_clean)]
             i += 2
         else:
             w_start = max(0.0, w1["start"] - start_s)
             w_end = min(duration, w1["end"] - start_s)
-            raw_tokens = [(t1_raw.upper(), s1_clean)]
+            raw_tokens = [(t1_clean, s1_clean)]
             i += 1
 
         if w_end - w_start < 0.28:
@@ -841,18 +855,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         px, py = pos_slots[idx_group % len(pos_slots)]
         has_accent = any(st in hl_set for _, st in raw_tokens)
-        parts = []
-        for tok, st in raw_tokens:
-            if st in hl_set:
-                parts.append(r"{\c&H001CE6FF&\fscx110\fscy110}" + tok + r"{\c&H00FFFFFF&\fscx100\fscy100}")
-            else:
-                parts.append(tok)
+        text = " ".join(tok for tok, _ in raw_tokens)
 
-        style_name = "Accent" if has_accent else "Sub"
-        text = " ".join(parts)
-        pop_anim = r"\fscx84\fscy84\t(0,65,\fscx112\fscy112)\t(65,145,\fscx100\fscy100)"
-        tags = r"{\an5\pos(" + f"{px},{py}" + r")" + pop_anim + r"\fad(40,35)}"
-        events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},{style_name},,0,0,0,,{tags}{text}")
+        if has_accent:
+            glow_tags = r"{\an5\pos(" + f"{px},{py}" + r")\bord9\blur10\1a&H99&\3c&H002626FF&\fad(45,40)}"
+            main_tags = r"{\an5\pos(" + f"{px},{py}" + r")\bord0\shad2\1c&H003B3BFF&\fad(45,40)}"
+            events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},RedGlow,,0,0,0,,{glow_tags}{text}")
+            events.append(f"Dialogue: 1,{format_ass_time(w_start)},{format_ass_time(w_end)},RedGlow,,0,0,0,,{main_tags}{text}")
+        else:
+            tags = r"{\an5\pos(" + f"{px},{py}" + r")\fad(45,40)}"
+            events.append(f"Dialogue: 0,{format_ass_time(w_start)},{format_ass_time(w_end)},Sub,,0,0,0,,{tags}{text}")
+
         idx_group += 1
 
     with open(ass_path, "w", encoding="utf-8") as f:
@@ -922,38 +935,140 @@ def build_dynamic_crop_and_zoom(segments, crop_w, width, zoom_punch=False):
     return x_expr, z_expr
 
 
+def generate_person_mask_video(bg_mp4, mask_mp4):
+    """
+    Membuat video masker hitam-putih (putih = subjek pembicara, hitam = latar belakang)
+    menggunakan MediaPipe SelfieSegmentation pada resolusi 540x960 agar cepat di CPU.
+    """
+    if not HAS_MEDIAPIPE:
+        return False
+
+    cap = cv2.VideoCapture(bg_mp4)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    mask_w, mask_h = 540, 960
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(mask_mp4, fourcc, fps, (mask_w, mask_h), isColor=True)
+
+    mp_selfie = mp.solutions.selfie_segmentation
+    with mp_selfie.SelfieSegmentation(model_selection=1) as seg:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            small = cv2.resize(frame, (mask_w, mask_h), interpolation=cv2.INTER_AREA)
+            rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+            result = seg.process(rgb)
+            mask = (result.segmentation_mask > 0.55).astype(np.uint8) * 255
+            # Haluskan tepi masker agar potongan subjek tidak bergerigi
+            mask = cv2.GaussianBlur(mask, (7, 7), 0)
+            mask_bgr = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            writer.write(mask_bgr)
+
+    cap.release()
+    writer.release()
+    return os.path.exists(mask_mp4) and os.path.getsize(mask_mp4) > 1000
+
+
 def render_segment_hd(source_mp4, seg_start, seg_dur, segments, crop_w, width, height, ass_file, out_mp4, zoom_punch=False):
     x_expr, z_expr = build_dynamic_crop_and_zoom(segments, crop_w, width, zoom_punch=zoom_punch)
 
-    vf = (
+    # Framing ala video perempuan: sedikit off-center (rule of thirds) + warna moody
+    vf_base = (
         f"crop={crop_w}:{height}:'{x_expr}':0,"
         f"scale=w='trunc(1080*({z_expr})/2)*2':h=-2:flags=lanczos:eval=frame,"
-        f"crop=1080:1920:(iw-1080)/2:(ih-1920)*0.35,"
+        f"crop=1080:1920:(iw-1080)*0.38:(ih-1920)*0.32,"
         f"setsar=1,"
-        f"eq=contrast=1.08:saturation=1.18:brightness=0.01,"
-        f"vignette=angle=PI/5,"
-        f"unsharp=5:5:0.70:3:3:0.35,"
-        f"ass={ass_file}"
+        f"eq=contrast=1.12:saturation=0.92:brightness=-0.04,"
+        f"vignette=angle=PI/4,"
+        f"unsharp=5:5:0.75:3:3:0.35"
     )
 
-    cmd = [
+    if ENABLE_TEXT_BEHIND_SUBJECT and HAS_MEDIAPIPE:
+        bg_mp4 = out_mp4.replace(".mp4", "_bg.mp4")
+        bg_txt_mp4 = out_mp4.replace(".mp4", "_bgtxt.mp4")
+        mask_mp4 = out_mp4.replace(".mp4", "_mask.mp4")
+
+        try:
+            # 1) Render base video tanpa teks (kamera moody + push-in)
+            run_cmd([
+                "ffmpeg", "-y",
+                "-ss", f"{seg_start:.3f}",
+                "-t", f"{seg_dur:.3f}",
+                "-i", source_mp4,
+                "-vf", vf_base,
+                "-t", f"{seg_dur:.3f}",
+                "-r", "30",
+                "-video_track_timescale", "15360",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                bg_mp4
+            ])
+
+            # 2) Render base video + teks (lapisan tengah)
+            run_cmd([
+                "ffmpeg", "-y",
+                "-i", bg_mp4,
+                "-vf", f"ass={ass_file}",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "copy",
+                bg_txt_mp4
+            ])
+
+            # 3) Buat masker subjek menggunakan MediaPipe
+            print("   -> Memproses masker subjek untuk efek teks di belakang objek...")
+            ok_mask = generate_person_mask_video(bg_mp4, mask_mp4)
+            if ok_mask:
+                # 4) Gabungkan 3 lapis: bg_txt + (bg dengan masker subjek di atasnya)
+                fc = (
+                    f"[2:v]scale=1080:1920,format=gray[m];"
+                    f"[1:v][m]alphamerge[fg];"
+                    f"[0:v][fg]overlay=0:0:shortest=1[outv]"
+                )
+                run_cmd([
+                    "ffmpeg", "-y",
+                    "-i", bg_txt_mp4,
+                    "-i", bg_mp4,
+                    "-i", mask_mp4,
+                    "-filter_complex", fc,
+                    "-map", "[outv]", "-map", "0:a?",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                    "-c:a", "copy",
+                    out_mp4
+                ])
+                for tmp in (bg_mp4, bg_txt_mp4, mask_mp4):
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                return
+            else:
+                shutil.move(bg_txt_mp4, out_mp4)
+                for tmp in (bg_mp4, mask_mp4):
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                return
+        except Exception as e:
+            print(f"   Peringatan segmentasi teks ({e}), beralih ke render teks biasa.")
+            for tmp in (bg_mp4, bg_txt_mp4, mask_mp4):
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+
+    # Fallback standar bila mediapipe tidak tersedia / gagal
+    run_cmd([
         "ffmpeg", "-y",
         "-ss", f"{seg_start:.3f}",
         "-t", f"{seg_dur:.3f}",
         "-i", source_mp4,
-        "-vf", vf,
+        "-vf", f"{vf_base},ass={ass_file}",
         "-t", f"{seg_dur:.3f}",
         "-r", "30",
         "-video_track_timescale", "15360",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
         out_mp4
-    ]
-    run_cmd(cmd)
+    ])
 
 
 def render_clips(clips, transcript_data):
-    print("4. Merender klip vertikal 9:16 Full HD (dynamic push-in zoom, color pop, teks pop-in, judul 14 detik & slide-in watermark)...")
+    print("4. Merender klip 9:16 Full HD (kamera moody, teks lowercase red-glow di belakang objek, judul 14s & watermark)...")
     words = transcript_data.get("words", [])
     results_meta = []
 
@@ -1060,7 +1175,7 @@ def render_clips(clips, transcript_data):
         apply_overlays(merged_mp4, banner_png if SHOW_HOOK_BANNER else None, watermark_png, out_mp4)
         if os.path.exists(merged_mp4):
             os.remove(merged_mp4)
-        print(f"Selesai merender Full HD + Judul 14 detik + Slide-in Watermark {WATERMARK_TEXT}: {out_mp4}")
+        print(f"Selesai merender Full HD: {out_mp4}")
 
         clip["file"] = out_mp4
         results_meta.append(clip)
