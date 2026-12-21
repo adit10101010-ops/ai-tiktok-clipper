@@ -1,3 +1,7 @@
 requests
 yt-dlp
 gdown
+opencv-python-headless
+numpy
+Pillow
+mediapipe
