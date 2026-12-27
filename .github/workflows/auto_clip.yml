@@ -35,15 +35,15 @@ jobs:
           curl -fsSL https://deno.land/install.sh | sh
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
           pip uninstall -y opencv-python opencv-contrib-python opencv-python-headless || true
-          pip install -U -r requirements.txt opencv-python-headless gdown pillow
+          pip install -U -r requirements.txt opencv-python-headless gdown pillow && pip install -U --pre "yt-dlp[default]"
           curl -fsSL https://raw.githubusercontent.com/google/fonts/main/ofl/poppins/Poppins-ExtraBold.ttf -o Poppins-ExtraBold.ttf || true
 
       - name: Prepare YouTube cookies if available
         env:
-          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+          YT_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
         run: |
           if [ -n "$YT_COOKIES" ]; then
-            echo "$YT_COOKIES" > cookies.txt
+            printf "%s\n" "$YT_COOKIES" > cookies.txt
           fi
 
       - name: Run AI Clipper
